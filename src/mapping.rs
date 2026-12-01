@@ -811,9 +811,9 @@ impl MappingSession {
     }
 }
 
-// Ownership is transferred, never shared: SwDeviceClose and CloseHandle accept
-// process-wide handles on any thread. Renderer HWND/D3D resources stay on their
-// own worker; WindowMigration already serializes and validates its HWND access.
+// Ownership is transferred, never shared: the broker lease owns process-wide
+// waitable handles. Renderer HWND/D3D resources stay on their own worker;
+// WindowMigration already serializes and validates its HWND access.
 unsafe impl Send for MappingSession {}
 
 impl ActiveGroup {
