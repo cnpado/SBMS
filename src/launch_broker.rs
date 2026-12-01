@@ -2,7 +2,6 @@ use std::error::Error;
 use std::ffi::OsString;
 use std::fmt::{Display, Formatter};
 use std::mem::size_of;
-use std::os::windows::ffi::OsStrExt;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -11,11 +10,8 @@ use windows::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY
 use windows::Win32::System::Threading::{
     GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
 };
-use windows::Win32::UI::Shell::{
-    SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW,
-};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetWindowThreadProcessId, MB_ICONERROR, MB_OK, MessageBoxW, SW_SHOWNORMAL,
+    GetWindowThreadProcessId, MB_ICONERROR, MB_OK, MessageBoxW,
 };
 use windows::core::{PCWSTR, w};
 
@@ -58,22 +54,13 @@ pub fn route_tray(open_requested: bool) -> Result<LaunchDisposition, LaunchError
     if !open_requested {
         return Ok(LaunchDisposition::Exit);
     }
-    let elevated = current_process_is_elevated()?;
+    if current_process_is_elevated()? {
+        return Err(LaunchError("Start SBMS normally, not as administrator. Only the device broker needs elevation.".into()));
+    }
     if let Some(hwnd) = find_host_window() {
         return route_to_existing(hwnd, open_requested);
     }
-    if elevated {
-        return claim_or_route_elevated(open_requested);
-    }
-    diagnostics::log(
-        Level::Info,
-        "launch",
-        "explicit-elevation",
-        None,
-        "requesting UAC consent for a manual SBMS launch",
-    );
-    request_elevated_tray()?;
-    Ok(LaunchDisposition::Exit)
+    claim_or_route_host(open_requested)
 }
 
 pub fn tray_open_requested(
@@ -113,9 +100,9 @@ pub fn show_launch_error(error: &dyn Error) {
 }
 
 fn route_to_existing(hwnd: HWND, open_requested: bool) -> Result<LaunchDisposition, LaunchError> {
-    if !window_process_is_elevated(hwnd)? {
+    if window_process_is_elevated(hwnd)? {
         return Err(LaunchError(
-            "A non-elevated SBMS tray is already running. Exit it from the tray menu, then open SBMS again."
+            "An elevated legacy SBMS tray is already running. Exit it before starting this build."
                 .into(),
         ));
     }
@@ -127,7 +114,7 @@ fn route_to_existing(hwnd: HWND, open_requested: bool) -> Result<LaunchDispositi
     Ok(LaunchDisposition::Exit)
 }
 
-fn claim_or_route_elevated(open_requested: bool) -> Result<LaunchDisposition, LaunchError> {
+fn claim_or_route_host(open_requested: bool) -> Result<LaunchDisposition, LaunchError> {
     let deadline = Instant::now() + START_TIMEOUT;
     let claim = poll_host_or_claim(
         find_host_window,
@@ -148,12 +135,12 @@ fn claim_or_route_elevated(open_requested: bool) -> Result<LaunchDisposition, La
                 "launch",
                 "route",
                 None,
-                "elevated tray process claimed the UI host",
+                "ordinary tray process claimed the UI host",
             );
             Ok(LaunchDisposition::RunHere(instance))
         }
         None => Err(LaunchError(
-            "Another elevated SBMS tray owns the host lock but did not become ready. Repair or reinstall SBMS, then try again."
+            "Another SBMS tray owns the host lock but did not become ready. Repair or reinstall SBMS, then try again."
                 .into(),
         )),
     }
@@ -177,44 +164,7 @@ fn poll_host_or_claim<H, C, E>(
     }
 }
 
-fn request_elevated_tray() -> Result<(), LaunchError> {
-    let current = std::env::current_exe()
-        .map_err(|error| LaunchError(format!("Could not locate SBMS: {error}")))?;
-    let directory = current
-        .parent()
-        .ok_or_else(|| LaunchError("Could not locate the SBMS directory.".into()))?;
-    // The CLI's 'ui' command uses this same path; only the fixed tray executable
-    // and fixed --open argument can be passed to the elevation request.
-    let executable = directory.join("sbms-tray.exe");
-    if !executable.is_file() {
-        return Err(LaunchError("The SBMS tray executable is missing.".into()));
-    }
-    let path: Vec<u16> = executable.as_os_str().encode_wide().chain(Some(0)).collect();
-    let working_directory: Vec<u16> =
-        directory.as_os_str().encode_wide().chain(Some(0)).collect();
-    let mut execute = SHELLEXECUTEINFOW {
-        cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
-        fMask: SEE_MASK_NOASYNC | SEE_MASK_NOCLOSEPROCESS,
-        lpVerb: w!("runas"),
-        lpFile: PCWSTR(path.as_ptr()),
-        lpParameters: w!("--open"),
-        lpDirectory: PCWSTR(working_directory.as_ptr()),
-        nShow: SW_SHOWNORMAL.0,
-        ..Default::default()
-    };
-    if let Err(error) = unsafe { ShellExecuteExW(&mut execute) } {
-        if error.code().0 == 0x800704C7_u32 as i32 {
-            return Ok(()); // UAC cancellation is not an application failure.
-        }
-        return Err(LaunchError(format!("Could not request SBMS elevation: {error}")));
-    }
-    if !execute.hProcess.is_invalid() {
-        let _ = unsafe { CloseHandle(execute.hProcess) };
-    }
-    Ok(())
-}
-
-fn current_process_is_elevated() -> Result<bool, LaunchError> {
+pub(crate) fn current_process_is_elevated() -> Result<bool, LaunchError> {
     token_is_elevated(unsafe { GetCurrentProcess() })
 }
 
