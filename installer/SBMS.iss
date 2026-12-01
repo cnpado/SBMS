@@ -18,6 +18,8 @@ AppVersion={#AppVersion}
 VersionInfoVersion={#AppVersion}.{#AppRevision}
 AppPublisher={#AppPublisher}
 DefaultDirName={autopf64}\SBMS
+DisableDirPage=yes
+UsePreviousAppDir=no
 DefaultGroupName=SBMS
 DisableProgramGroupPage=yes
 ArchitecturesAllowed=x64compatible
@@ -56,7 +58,6 @@ Source: "driver-trust.ps1"; DestDir: "{app}\installer"; Flags: ignoreversion
 #ifdef LocalCertificateThumbprint
 Source: "..\target\driver\SBMS.cer"; DestDir: "{app}\driver"; Flags: ignoreversion
 #endif
-Source: "manage-sunshine-instance.ps1"; DestDir: "{app}\installer"; Flags: ignoreversion
 Source: "..\NOTICE.md"; DestDir: "{app}\licenses"; Flags: ignoreversion
 Source: "..\LICENSE"; DestDir: "{app}\licenses"; DestName: "GPL-3.0.txt"; Flags: ignoreversion
 Source: "..\LICENSES\MS-PL.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
@@ -221,6 +222,13 @@ var
   ScriptPath: String;
 begin
   Result := '';
+  { Do not install a highest-privilege scheduled task into a custom directory. }
+  if CompareText(RemoveBackslashUnlessRoot(ExpandConstant('{app}')),
+    RemoveBackslashUnlessRoot(ExpandConstant('{autopf64}\SBMS'))) <> 0 then
+  begin
+    Result := 'The local-only build must be installed in the default Program Files directory.';
+    exit;
+  end;
 #ifdef LocalCertificateThumbprint
   if not (
     RegKeyExists(HKLM64, 'SOFTWARE\Microsoft\SystemCertificates\ROOT\Certificates\{#LocalCertificateThumbprint}') and
