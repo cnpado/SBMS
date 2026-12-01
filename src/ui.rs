@@ -52,7 +52,7 @@ use handlers::{
 };
 use projection::{hydrate_group, project_group_telemetry, snapshot_group, update_tab_projection};
 use state::{
-    GroupDraft, LoadedGroups, SunshineState, ValidatedGroupDraft, ValidatedStreamFields,
+    GroupDraft, LoadedGroups, ValidatedGroupDraft, ValidatedStreamFields,
     aspect_ratio_from_index, aspect_ratio_option_index, normalize_shared_reference,
     parse_screen_diagonal, parse_stream_refresh_millihz, parse_u32, rotation_from_index,
     rotation_index, rotation_label, set_shared_reference,
@@ -700,23 +700,7 @@ fn apply_event(
                 }
             }
         }
-        ControllerEvent::GroupReady(info) => {
-            let mut groups = group_state.lock().expect("group drafts poisoned");
-            if let Some(group) = groups.iter_mut().find(|group| group.id == info.id) {
-                group.telemetry.ready = true;
-                group.telemetry.sunshine_id = info.sunshine_id;
-                group.telemetry.sunshine_state = if !matches!(info.route, MappingRoute::StreamOnly)
-                {
-                    SunshineState::Unavailable
-                } else if group.telemetry.sunshine_id.as_deref().is_some_and(is_guid) {
-                    SunshineState::Starting
-                } else {
-                    SunshineState::Failed
-                };
-            }
-            let active = *active_group.lock().expect("active group poisoned");
-            project_group_telemetry(ui, &tray, &groups, active);
-        }
+        ControllerEvent::GroupReady(_) => {}
         ControllerEvent::Gpu { id, name } => {
             let mut groups = group_state.lock().expect("group drafts poisoned");
             if let Some(group) = groups.iter_mut().find(|group| group.id == id) {
@@ -732,48 +716,6 @@ fn apply_event(
             }
             let active = *active_group.lock().expect("active group poisoned");
             project_group_telemetry(ui, &tray, &groups, active);
-        }
-        ControllerEvent::Sunshine {
-            id,
-            display_id,
-            requested_port,
-            port,
-            error,
-        } => {
-            let mut groups = group_state.lock().expect("group drafts poisoned");
-            let Some((index, group)) = groups.iter_mut().enumerate().find(|(_, group)| {
-                group.id == id
-                    && group.telemetry.sunshine_id.as_deref() == Some(display_id.as_str())
-            }) else {
-                return;
-            };
-            let group_number = index + 1;
-            group.telemetry.sunshine_port = Some(port.unwrap_or(requested_port));
-            if error.is_some() {
-                group.telemetry.sunshine_state = SunshineState::Failed;
-            } else {
-                group.telemetry.sunshine_state = SunshineState::Ready;
-            }
-            let active = *active_group.lock().expect("active group poisoned");
-            project_group_telemetry(ui, &tray, &groups, active);
-            drop(groups);
-
-            if let Some(error) = error {
-                let message = format!("Output {group_number} Sunshine: {error}");
-                let revision = error_revision.fetch_add(1, Ordering::Relaxed) + 1;
-                ui.set_error_text(message.as_str().into());
-                ui.set_diagnostic_summary(message.as_str().into());
-                let ui = ui.as_weak();
-                let error_revision = error_revision.clone();
-                slint::Timer::single_shot(Duration::from_secs(5), move || {
-                    if error_revision.load(Ordering::Relaxed) != revision {
-                        return;
-                    }
-                    if let Some(ui) = ui.upgrade() {
-                        ui.set_error_text("".into());
-                    }
-                });
-            }
         }
         ControllerEvent::State {
             state,
@@ -872,10 +814,6 @@ fn explorer_command() -> Result<Command, String> {
     Ok(Command::new(directory.join("explorer.exe")))
 }
 
-fn open_sunshine_panel(_base_port: u16) -> Result<(), String> {
-    Err("Remote streaming has been removed from this local-only build".into())
-}
-
 fn open_display_settings() -> Result<(), String> {
     explorer_command()?
         .arg(DISPLAY_SETTINGS_URI)
@@ -904,10 +842,6 @@ fn open_profile_directory() -> Result<(), String> {
         .map_err(|error| format!("Couldn’t open the profile folder: {error}"))
 }
 
-fn refresh_lan_ip(ui: &QuickAccess) {
-    ui.set_sunshine_lan_ip("--".into());
-}
-
 fn surface_transient_error(ui: &QuickAccess, error_revision: &Arc<AtomicU64>, message: &str) {
     let revision = error_revision.fetch_add(1, Ordering::Relaxed) + 1;
     ui.set_error_text(message.into());
@@ -930,18 +864,6 @@ fn cancel_start_refresh(ui: &QuickAccess) {
         ui.set_state("Stopped".into());
         ui.set_state_detail("Choose a display to start".into());
     }
-}
-
-fn is_guid(value: &str) -> bool {
-    let bytes = value.as_bytes();
-    bytes.len() == 38
-        && bytes[0] == b'{'
-        && bytes[37] == b'}'
-        && [9, 14, 19, 24].iter().all(|index| bytes[*index] == b'-')
-        && bytes[1..37]
-            .iter()
-            .enumerate()
-            .all(|(index, byte)| [8, 13, 18, 23].contains(&index) || byte.is_ascii_hexdigit())
 }
 
 fn apply_display_overrides(displays: &mut [DisplayOption], overrides: &DisplayOverrides) {
@@ -1796,7 +1718,6 @@ fn show_flyout(ui: &QuickAccess, play_intro: bool) {
         ui.set_intro_stage(0);
         ui.set_intro_active(true);
     }
-    refresh_lan_ip(ui);
     win32_flyout::position(ui.window());
 
     // Slint 1.17's winit software renderer can retain a reused-buffer cache
@@ -2610,53 +2531,14 @@ mod tests {
         assert!(!tray.monitor().error);
         assert!(!tray.monitor().valid);
         let target_index = ui.get_selected_display();
-        let stream_index = ui.get_display_ids().row_count() as i32 - 1;
-        ui.set_selected_display(stream_index);
-        ui.invoke_display_selected();
-        assert_monitor();
-        assert!(tray.monitor().not_a_number);
-        apply(mapping_state("Running", true, ""));
-        let sunshine_id = "{12345678-1234-1234-1234-123456789abc}";
-        apply(ControllerEvent::Gpu {
-            id: 0,
-            name: Some("Actual GPU".into()),
-        });
+        let placeholder = ui.get_display_ids().row_count() as i32 - 1;
+        assert_eq!(ui.get_display_ids().row_data(placeholder).unwrap(), "");
+        assert!(!ui.get_stream_only());
+        apply(ControllerEvent::Gpu { id: 0, name: Some("Actual GPU".into()) });
         assert_eq!(ui.get_actual_gpu(), "Actual GPU");
         apply(ControllerEvent::Gpu { id: 0, name: None });
         assert_eq!(ui.get_actual_gpu(), "");
-        apply(ControllerEvent::GroupReady(
-            crate::mapping::MappingGroupInfo {
-                id: 0,
-                mode: crate::session_gate::VirtualMode::default(),
-                rotation: Rotation::Deg0,
-                route: crate::mapping::MappingRoute::StreamOnly,
-                source_id: String::new(),
-                source_device_name: String::new(),
-                sunshine_id: Some(sunshine_id.into()),
-            },
-        ));
-        let sunshine = |error: Option<&str>| ControllerEvent::Sunshine {
-            id: 0,
-            display_id: sunshine_id.into(),
-            requested_port: 47989,
-            port: None,
-            error: error.map(str::to_owned),
-        };
-        apply(sunshine(Some("Sunshine failed")));
-        assert!(tray.monitor().error);
-        assert!(!tray.monitor().not_a_number);
-        // Recovery of either source must leave the other source's error visible.
-        apply(mapping_state("Running", true, ""));
-        assert!(tray.monitor().error);
-        apply(mapping_state("Degraded", true, "capture failed"));
-        apply(sunshine(None));
-        assert!(tray.monitor().error);
-        apply(mapping_state("Running", true, ""));
-        assert!(!tray.monitor().error);
-        assert!(tray.monitor().not_a_number);
-        apply(mapping_state("Stopped", false, ""));
         ui.set_selected_display(target_index);
-        ui.invoke_display_selected();
         assert!(ui.get_geometry_configured());
         assert_eq!(ui.get_geometry_summary(), "2560 × 1440");
         assert_eq!(ui.get_geometry_summary_detail(), "Planned · 60 Hz");
