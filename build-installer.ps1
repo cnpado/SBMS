@@ -77,7 +77,6 @@ $required = @(
     (Join-Path $driver 'SBMSIndirectDisplay.dll'),
     (Join-Path $driver 'SBMSIndirectDisplay.cat'),
     $manifest,
-    (Join-Path $repository 'installer\manage-sunshine-instance.ps1'),
     $InnoCompiler
 )
 foreach ($path in $required) {
