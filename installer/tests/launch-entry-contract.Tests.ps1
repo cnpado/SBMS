@@ -7,6 +7,7 @@ $repository = [IO.Path]::GetFullPath(
 $installerScript = Join-Path $repository 'installer\SBMS.iss'
 $maintenanceScript = Join-Path $repository 'installer\maintenance.ps1'
 $launchBroker = Join-Path $repository 'src\launch_broker.rs'
+$deviceBroker = Join-Path $repository 'src\device_broker.rs'
 
 function Get-InnoSection {
     param(
@@ -41,6 +42,9 @@ Describe 'SBMS launch entry contract' {
             $launchBroker,
             [Text.Encoding]::UTF8
         )
+
+        $script:deviceBrokerSource = [IO.File]::ReadAllText(
+            $deviceBroker, [Text.Encoding]::UTF8)
 
         $dispatchMarker = 'switch ($Action) {'
         $dispatchIndex = $script:maintenanceSource.LastIndexOf(
@@ -109,7 +113,9 @@ Describe 'SBMS launch entry contract' {
         Assert-MockCalled Install-SbmsDriver -Times 1 -Exactly -Scope It
         Assert-MockCalled Register-ScheduledTask -Times 0 -Exactly -Scope It
         Assert-MockCalled Start-ScheduledTask -Times 0 -Exactly -Scope It
-        $script:launchBrokerSource | Should Match 'lpVerb:\s*w!\("runas"\)'
+        $script:launchBrokerSource | Should Not Match 'lpVerb:\s*w!\("runas"\)'
+        $script:deviceBrokerSource | Should Match 'lpVerb:\s*w!\("runas"\)'
+        $script:installerSource | Should Match 'sbms-device-broker\.exe'
         $script:launchBrokerSource | Should Not Match 'schtasks\.exe'
     }
 
