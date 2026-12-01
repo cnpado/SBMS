@@ -607,7 +607,8 @@ function Remove-DriverPackages {
 
     foreach ($package in $Packages) {
         $nativeArgs = @('/delete-driver', $package.Name, '/uninstall')
-        & pnputil.exe @nativeArgs
+        $pnpUtil = Join-Path ([Environment]::SystemDirectory) 'pnputil.exe'
+        & $pnpUtil @nativeArgs
         if ($LASTEXITCODE -ne 0) {
             throw "pnputil delete-driver $($package.Name) failed with exit code $LASTEXITCODE"
         }
@@ -618,7 +619,8 @@ function Remove-SbmsDriver {
     $device = Get-PnpDevice -InstanceId $deviceInstance `
         -ErrorAction SilentlyContinue
     if ($device) {
-        & pnputil.exe /remove-device $deviceInstance
+        $pnpUtil = Join-Path ([Environment]::SystemDirectory) 'pnputil.exe'
+        & $pnpUtil /remove-device $deviceInstance
         if ($LASTEXITCODE -ne 0) {
             throw "pnputil remove-device failed with exit code $LASTEXITCODE"
         }
