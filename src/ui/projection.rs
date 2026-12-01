@@ -123,38 +123,25 @@ pub(super) fn set_target_options(
         labels.push("Unavailable · Saved target screen".into());
         ids.push(id.as_str().into());
     }
-    let stream_index = ids.len();
-    if crate::ENABLE_REMOTE_STREAMING {
-        names.push("Stream only".into());
-        labels.push("Stream only · Create a virtual display".into());
-    } else {
-        names.push("Stream only (disabled)".into());
-        labels.push("Stream only · Disabled in local-only build".into());
-    }
-    ids.push(STREAM_ONLY_ID.into());
+    // Preserve an unavailable legacy selection rather than silently mapping a different screen.
+    let missing_index = ids.len();
+    names.push("Choose a physical monitor".into());
+    labels.push("Choose a physical monitor".into());
+    ids.push("".into());
     ui.set_display_names(ModelRc::new(Rc::new(VecModel::from(names))));
     ui.set_display_labels(ModelRc::new(Rc::new(VecModel::from(labels))));
     ui.set_display_ids(ModelRc::new(Rc::new(VecModel::from(ids))));
 
-    let desired = if group.stream_only {
-        STREAM_ONLY_ID
-    } else {
-        group.target_id.as_deref().unwrap_or("")
-    };
+    let desired = group.target_id.as_deref().unwrap_or("");
     let selected = (0..ui.get_display_ids().row_count())
         .find(|index| {
             ui.get_display_ids()
                 .row_data(*index)
                 .is_some_and(|id| id.as_str() == desired)
         })
-        .or_else(|| (!candidates.is_empty()).then_some(0))
-        .unwrap_or(stream_index);
+        .unwrap_or(missing_index);
     ui.set_selected_display(selected as i32);
-    ui.set_stream_only(
-        ui.get_display_ids()
-            .row_data(selected)
-            .is_some_and(|id| id.as_str() == STREAM_ONLY_ID),
-    );
+    ui.set_stream_only(false);
 }
 
 pub(super) fn hydrate_group(
