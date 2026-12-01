@@ -63,7 +63,11 @@ Describe 'Install and uninstall compensation contracts' {
         }
         Mock Install-SbmsDriver {
             [void]$script:events.Add('install-driver')
-            throw 'driver installation failed'
+        }
+        Mock Install-SbmsTask {
+            $script:maintenanceStage = 'Register startup task'
+            [void]$script:events.Add('install-task')
+            throw 'startup registration failed'
         }
         Mock Remove-DriverPackages {
             param($Packages)
@@ -100,9 +104,9 @@ Describe 'Install and uninstall compensation contracts' {
         }
 
         $caught | Should Not BeNullOrEmpty
-        $caught.Exception.Message | Should Be 'driver installation failed'
+        $caught.Exception.Message | Should Be 'startup registration failed'
         ($script:events -join '|') | Should Be (
-            'remove-task|install-driver|remove-task|' +
+            'remove-task|install-driver|install-task|remove-task|' +
             'remove-driver:oem-new.inf|restore-task'
         )
         Assert-MockCalled Remove-DriverPackages -Times 1 -Exactly -Scope It
@@ -113,7 +117,7 @@ Describe 'Install and uninstall compensation contracts' {
             finally { $script:DiagnosticLogPath = '' }
             $logged = [IO.File]::ReadAllText($detail, [Text.Encoding]::UTF8)
             ([regex]::Matches($logged, 'Exception=')).Count | Should Be 1
-            $logged | Should Match '\[Install driver\] Exception='
+            $logged | Should Match '\[Register startup task\] Exception='
             $logged | Should Not Match '\[Rollback installation\] Exception='
         }
     }
@@ -133,7 +137,7 @@ Describe 'Install and uninstall compensation contracts' {
 
         $caught | Should Not BeNullOrEmpty
         $caught.Exception.Message |
-            Should Match 'driver installation failed.*Startup-task compensation also failed.*task restore failed'
+            Should Match 'startup registration failed.*Startup-task compensation also failed.*task restore failed'
     }
 
     It 'reinstalls the driver before restoring tasks after uninstall failure' {
