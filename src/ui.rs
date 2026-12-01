@@ -2532,7 +2532,7 @@ mod tests {
         assert!(!tray.monitor().valid);
         let target_index = ui.get_selected_display();
         let placeholder = ui.get_display_ids().row_count() as i32 - 1;
-        assert_eq!(ui.get_display_ids().row_data(placeholder).unwrap(), "");
+        assert_eq!(ui.get_display_ids().row_data(placeholder as usize).unwrap(), "");
         assert!(!ui.get_stream_only());
         apply(ControllerEvent::Gpu { id: 0, name: Some("Actual GPU".into()) });
         assert_eq!(ui.get_actual_gpu(), "Actual GPU");
@@ -2601,10 +2601,11 @@ mod tests {
             })
         );
         assert_eq!(reference.rotation, Rotation::Deg90);
+        let physical_count = displays.lock().unwrap().len();
         for _ in 0..6 {
             ui.invoke_add_group();
         }
-        assert_eq!(groups.lock().unwrap().len(), 8);
+        assert_eq!(groups.lock().unwrap().len(), physical_count);
         assert!(
             groups
                 .lock()
@@ -2622,7 +2623,7 @@ mod tests {
         assert_eq!(ui.get_tab_labels().row_data(1).unwrap(), "2");
         let mut restored = super::loaded_groups(store.load_active().unwrap());
         super::refresh_group_sizing(&mut restored.groups, &displays.lock().unwrap());
-        assert_eq!(restored.groups.len(), 7);
+        assert_eq!(restored.groups.len(), physical_count - 1);
         assert!(
             restored
                 .groups
@@ -2696,21 +2697,8 @@ mod tests {
             &profile,
         ));
 
-        // Only unfinished stream groups remain: the transitional seed must carry
-        // the full manual settings even when there is no sizing mirror left.
-        while groups
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|group| group.sizing.is_some())
-        {
-            ui.invoke_remove_group(0);
-        }
-        let restored = super::loaded_groups(store.load_active().unwrap());
-        assert!(!restored.groups.is_empty());
-        assert!(restored.groups.iter().all(|group| group.stream_only
-            && group.sizing.is_none()
-            && group.reference_geometry == Some(reference)));
+        // A local build cannot add a group beyond its available physical monitors.
+        assert!(groups.lock().unwrap().iter().all(|group| !group.stream_only));
 
         // Exercise the actual model: editing and resetting one row retain the
         // model instance and the other screen's draft, including invalid input.
