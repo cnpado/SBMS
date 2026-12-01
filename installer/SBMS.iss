@@ -82,7 +82,6 @@ Type: files; Name: "{app}\driver\IddSampleDriver.cer"
 Type: filesandordirs; Name: "{app}\driver\IddSampleDriver"
 
 [UninstallDelete]
-; A deliberate uninstall removes configuration, display overrides, and diagnostics.
 ; Preserve user-controlled configuration and logs; remove manually without elevation.
 Type: files; Name: "{app}\diagnose-sbms.ps1"
 Type: files; Name: "{app}\install-sbms-driver.ps1"
