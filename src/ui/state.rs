@@ -13,34 +13,10 @@ use crate::limits::{
 use crate::mapping::{MappingGroupRequest, MappingRoute};
 use crate::session_gate::VirtualMode;
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub(super) enum SunshineState {
-    #[default]
-    Unavailable,
-    Starting,
-    Ready,
-    Failed,
-}
-
-impl SunshineState {
-    pub(super) fn as_i32(self) -> i32 {
-        match self {
-            Self::Unavailable => 0,
-            Self::Starting => 1,
-            Self::Ready => 2,
-            Self::Failed => 3,
-        }
-    }
-}
-
 #[derive(Clone, Debug, Default)]
 pub(super) struct GroupTelemetry {
     pub gpu_name: Option<String>,
-    pub sunshine_id: Option<String>,
-    pub sunshine_port: Option<u16>,
-    pub sunshine_state: SunshineState,
     pub fps: Option<u32>,
-    pub ready: bool,
     pub runtime_error: bool,
 }
 
