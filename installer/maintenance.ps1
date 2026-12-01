@@ -451,112 +451,6 @@ function Restore-SbmsTasks {
     }
 }
 
-function Test-SbmsTrayReady {
-    param([int[]]$ProcessIds)
-    if (-not ('SBMS.TrayStartup' -as [type])) {
-        Add-Type -IgnoreWarnings -TypeDefinition @'
-using System;
-using System.Runtime.InteropServices;
-namespace SBMS {
-    public static class TrayStartup {
-        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-        private static extern IntPtr FindWindow(string className, string title);
-        [DllImport("user32.dll")]
-        private static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
-        public static int HostProcessId() {
-            uint processId;
-            GetWindowThreadProcessId(FindWindow("SbmsTrayHostWindow", null), out processId);
-            return (int)processId;
-        }
-    }
-}
-'@
-    }
-    $hostProcessId = [SBMS.TrayStartup]::HostProcessId()
-    $hostProcessId -gt 0 -and $hostProcessId -in $ProcessIds
-}
-
-function Install-SbmsTask {
-    param([switch]$DeferStart)
-
-    $script:maintenanceStage = 'Build startup task'
-    $interactive = Assert-InstallIdentity
-    Write-MaintenanceDiagnostic "Task=$taskPath$taskName; Account=$($interactive.Name); SID=$($interactive.Sid); DeferStart=$DeferStart"
-    if (Get-OwnedTask) {
-        throw "Owned scheduled task already exists at $taskPath$taskName."
-    }
-    $taskAction = New-ScheduledTaskAction -Execute $tray `
-        -Argument '--background' `
-        -WorkingDirectory $InstallRoot
-    $trigger = New-ScheduledTaskTrigger -AtLogOn -User $interactive.Name
-    if ($DeferStart) {
-        # Only future logons may start the new host while its driver awaits reboot.
-        $trigger.StartBoundary = [DateTime]::Now.ToString('yyyy-MM-ddTHH:mm:ss')
-    }
-    $principal = New-ScheduledTaskPrincipal `
-        -UserId $interactive.Name `
-        -LogonType Interactive `
-        -RunLevel Highest
-    $settings = New-ScheduledTaskSettingsSet `
-        -AllowStartIfOnBatteries `
-        -DontStopIfGoingOnBatteries `
-        -ExecutionTimeLimit ([TimeSpan]::Zero) `
-        -MultipleInstances IgnoreNew
-    # A current-session logon trigger may fire as soon as the task is registered.
-    # Snapshot existing processes first so that immediate start counts as the new tray.
-    $existingProcessIds = @(
-        Get-InstalledSbmsProcesses |
-            ForEach-Object { $_.Id }
-    )
-    $brokerMarker = [System.Threading.Mutex]::new($false, 'Local\SBMS-Manual-Launch-Broker-7EB4D7A8')
-    try {
-        try {
-            foreach ($part in @($taskAction, $trigger, $principal, $settings)) {
-                $properties = [ordered]@{ Class = $part.CimSystemProperties.ClassName }
-                foreach ($property in $part.CimInstanceProperties) {
-                    $properties[$property.Name] = $property.Value
-                }
-                Write-MaintenanceDiagnostic ($properties | ConvertTo-Json -Depth 4)
-            }
-        }
-        catch {
-            Write-MaintenanceDiagnostic "Could not format task details: $($_.Exception.Message)"
-        }
-        $script:maintenanceStage = 'Register startup task'
-        Register-ScheduledTask `
-            -TaskPath $taskPath `
-            -TaskName $taskName `
-            -Action $taskAction `
-            -Trigger $trigger `
-            -Principal $principal `
-            -Settings $settings `
-            -Description 'Starts the SBMS tray with the privileges required by its protected session gate.' |
-            Out-Null
-        if ($DeferStart) {
-            return
-        }
-        $script:maintenanceStage = 'Start startup task'
-        Start-ScheduledTask -TaskPath $taskPath -TaskName $taskName
-        $deadline = [DateTime]::UtcNow.AddSeconds(10)
-        while ([DateTime]::UtcNow -lt $deadline) {
-            $started = @(
-                Get-InstalledSbmsProcesses |
-                    Where-Object { $_.Id -notin $existingProcessIds }
-            )
-            # Keep the marker alive until the new tray has read it and published
-            # its host window, not merely until its process exists.
-            if ($started.Count -gt 0 -and (Test-SbmsTrayReady -ProcessIds @($started.Id))) {
-                return
-            }
-            Start-Sleep -Milliseconds 200
-        }
-        throw 'The SBMS tray did not start from its registered logon task.'
-    }
-    finally {
-        $brokerMarker.Dispose()
-    }
-}
-
 function Find-SbmsDriverPackages {
     $infRoot = Join-Path $env:SystemRoot 'INF'
     foreach ($file in Get-ChildItem -LiteralPath $infRoot -Filter 'oem*.inf' -File) {
@@ -649,7 +543,7 @@ function Install-Sbms {
         $script:maintenanceStage = 'Install driver'
         Install-SbmsDriver
         Write-MaintenanceDiagnostic "Driver installation completed; RestartRequired=$script:restartRequired"
-        Install-SbmsTask -DeferStart:$script:restartRequired
+        # No persistent elevated task: users launch the tray explicitly via UAC.
     }
     catch {
         $failure = $_
@@ -681,8 +575,8 @@ function Install-Sbms {
     if ($script:restartRequired) {
         return
     }
-    # The new package and startup task are working. Old SBMS packages are no
-    # longer useful for rollback and otherwise accumulate in DriverStore.
+    # The new driver package is installed. Old SBMS packages are no longer
+    # useful for rollback and otherwise accumulate in DriverStore.
     $script:maintenanceStage = 'Remove obsolete drivers'
     Remove-DriverPackages -Packages @(Find-ObsoleteSbmsDriverPackages)
 }
