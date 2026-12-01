@@ -18,10 +18,8 @@ use crate::mapping::{
     MappingReporter, MappingRoute, MappingSession, native_topology_rotation,
 };
 use crate::renderer::RendererEvent;
-use crate::sunshine::{self, CaptureBackend, DeploymentEvent};
 use desktop_state::{DesktopEvent, DesktopMonitor, DesktopState};
 
-const DESKTOP_DUPLICATION_PROCESS_LIMIT: usize = 4;
 const MAX_RECONNECT_ATTEMPTS: u8 = 2;
 const RENDERER_RECOVERY_WINDOW: Duration = Duration::from_secs(30);
 const RENDERER_RECOVERY_ATTEMPTS: u8 = 4;
@@ -56,13 +54,6 @@ pub enum ControllerEvent {
     Fps {
         id: u32,
         fps: Option<u32>,
-    },
-    Sunshine {
-        id: u32,
-        display_id: String,
-        requested_port: u16,
-        port: Option<u16>,
-        error: Option<String>,
     },
     State {
         state: &'static str,
@@ -112,7 +103,6 @@ enum Message {
         generation: u64,
         event: MappingEvent,
     },
-    Sunshine(DeploymentEvent),
     Desktop(DesktopEvent),
     Recovered(Box<RecoveryCompletion>),
     Stopped {
@@ -150,8 +140,6 @@ struct ActiveRun {
     reporter: MappingReporter,
     generation: u64,
     session_id: MappingSessionId,
-    sunshine_ports: HashMap<u32, u16>,
-    sunshine_capture: CaptureBackend,
     cancel: Arc<AtomicBool>,
     recovery: HashMap<u32, PendingRecovery>,
     interrupted_failure: Option<MappingError>,
@@ -306,12 +294,6 @@ impl Controller {
         let worker_tx = sender.tx.clone();
         let worker_shutdown = Arc::clone(&shutdown_requested);
         let worker = thread::spawn(move || {
-            let sunshine_tx = worker_tx.clone();
-            let sunshine = sunshine::Supervisor::spawn(move |event| {
-                let _ = sunshine_tx.send(Message::Sunshine(event));
-            });
-            let sunshine_sender = sunshine.sender();
-            sunshine_sender.stop_all();
             let mut active = None;
             let mut restart_plan = None::<MappingPlan>;
             let mut stop_requested = false;
@@ -387,49 +369,24 @@ impl Controller {
                                 ));
                                 continue;
                             }
+                            if !crate::ENABLE_REMOTE_STREAMING
+                                && plan
+                                    .groups
+                                    .iter()
+                                    .any(|group| matches!(group.route, MappingRoute::StreamOnly))
+                            {
+                                emit(state(
+                                    "Stopped",
+                                    "Local-only build: choose a physical monitor".into(),
+                                    false,
+                                    false,
+                                    "Remote streaming is disabled in this build",
+                                ));
+                                continue;
+                            }
                             if reason == StartReason::User {
                                 restart_plan = None;
                             }
-                            let sunshine_ports = match sunshine_ports_for_plan(&plan) {
-                                Ok(ports) => ports,
-                                Err(error) => {
-                                    diagnostics::log(
-                                        Level::Error,
-                                        "controller",
-                                        "sunshine-ports",
-                                        None,
-                                        error.as_str(),
-                                    );
-                                    if let Some(attempt) = reason.reconnect_attempt() {
-                                        if !queue_reconnect_after_failure(
-                                            attempt,
-                                            &plan,
-                                            error.as_str(),
-                                            &worker_tx,
-                                            &emit,
-                                            None,
-                                            &cancel,
-                                        ) {
-                                            restart_plan = Some(plan);
-                                        }
-                                        continue;
-                                    }
-                                    if reason == StartReason::ManualRestart {
-                                        restart_plan = Some(plan);
-                                        emit(restartable_state("Manual restart failed", error));
-                                        continue;
-                                    }
-                                    emit(state(
-                                        "Stopped",
-                                        "Couldn’t reserve streaming ports".into(),
-                                        false,
-                                        false,
-                                        error,
-                                    ));
-                                    continue;
-                                }
-                            };
-                            let sunshine_capture = capture_backend_for_plan(&plan);
                             next_generation = next_generation.wrapping_add(1);
                             let generation = next_generation;
                             let session_id = diagnostics::new_mapping_session_id();
@@ -447,21 +404,6 @@ impl Controller {
                                     plan.groups.len()
                                 ),
                             );
-                            if !sunshine_ports.is_empty() {
-                                diagnostics::log(
-                                    Level::Info,
-                                    "controller",
-                                    "sunshine-capture",
-                                    Some(session_id),
-                                    format!(
-                                        "selected capture={} for {} managed Sunshine instance(s); projected DDA processes={} (limit={})",
-                                        sunshine_capture.as_str(),
-                                        sunshine_ports.len(),
-                                        projected_desktop_duplication_processes(&plan),
-                                        DESKTOP_DUPLICATION_PROCESS_LIMIT,
-                                    ),
-                                );
-                            }
                             for group in &plan.groups {
                                 diagnostics::log(
                                     Level::Info,
@@ -583,8 +525,6 @@ impl Controller {
                                         reporter,
                                         generation,
                                         session_id,
-                                        sunshine_ports,
-                                        sunshine_capture,
                                         cancel,
                                         recovery: HashMap::new(),
                                         interrupted_failure: None,
@@ -778,22 +718,6 @@ impl Controller {
                             }
                             match event {
                                 MappingEvent::GroupReady(group) => {
-                                    let active = active.as_ref().expect("guard checked active run");
-                                    if matches!(group.route, MappingRoute::StreamOnly)
-                                        && let (Some(display_id), Some(port)) = (
-                                            group.sunshine_id.clone(),
-                                            active.sunshine_ports.get(&group.id).copied(),
-                                        )
-                                    {
-                                        sunshine_sender.start(
-                                            generation,
-                                            group.id,
-                                            display_id,
-                                            port,
-                                            active.sunshine_capture,
-                                            Arc::clone(&active.cancel),
-                                        );
-                                    }
                                     emit(ControllerEvent::GroupReady(group));
                                 }
                                 MappingEvent::Renderer {
@@ -870,20 +794,6 @@ impl Controller {
                                 MappingEvent::Topology { .. } => {}
                             }
                         }
-                        Message::Sunshine(event)
-                            if active.as_ref().is_some_and(|active| {
-                                active.generation == event.generation
-                                    && !active.cancel.load(Ordering::Acquire)
-                            }) =>
-                        {
-                            emit(ControllerEvent::Sunshine {
-                                id: event.group_id,
-                                display_id: event.display_id,
-                                requested_port: event.requested_port,
-                                port: event.port,
-                                error: event.error,
-                            });
-                        }
                         Message::Desktop(DesktopEvent::MonitorFailed) => {
                             let error = desktop_monitor_error.get_or_insert_with(||
                             "Desktop monitor stopped; restart SBMS. See diagnostics for the failed API.".into());
@@ -910,7 +820,6 @@ impl Controller {
                             }
                         }
                         Message::Desktop(_) => {}
-                        Message::Sunshine(_) => {}
                         Message::Mapping { .. } => {}
                     },
                 }
@@ -957,7 +866,6 @@ impl Controller {
                     if let Some(run) = active.take() {
                         stopping = true;
                         stopping_plan = Some(run.session.plan());
-                        sunshine_sender.stop_all();
                         let tx = worker_tx.clone();
                         thread::spawn(move || {
                             let mut run = run;
@@ -974,7 +882,6 @@ impl Controller {
                     break;
                 }
             }
-            sunshine.shutdown();
         });
         Self {
             sender,
@@ -1373,37 +1280,6 @@ fn format_mapping_group_plan(group: &MappingGroupRequest) -> String {
     )
 }
 
-fn sunshine_ports_for_plan(plan: &MappingPlan) -> Result<HashMap<u32, u16>, String> {
-    plan.groups
-        .iter()
-        .enumerate()
-        .filter(|(_, group)| matches!(group.route, MappingRoute::StreamOnly))
-        .map(|(slot, group)| sunshine::default_port_for_slot(slot).map(|port| (group.id, port)))
-        .collect()
-}
-
-fn capture_backend_for_plan(plan: &MappingPlan) -> CaptureBackend {
-    if projected_desktop_duplication_processes(plan) > DESKTOP_DUPLICATION_PROCESS_LIMIT {
-        CaptureBackend::Wgc
-    } else {
-        CaptureBackend::Auto
-    }
-}
-
-fn projected_desktop_duplication_processes(plan: &MappingPlan) -> usize {
-    let renderer_processes = usize::from(
-        plan.groups
-            .iter()
-            .any(|group| matches!(group.route, MappingRoute::Mirror { .. })),
-    );
-    renderer_processes
-        + plan
-            .groups
-            .iter()
-            .filter(|group| matches!(group.route, MappingRoute::StreamOnly))
-            .count()
-}
-
 fn refresh(emit: &impl Fn(ControllerEvent), mapping_present: bool) {
     match active_displays() {
         Ok(displays) => {
@@ -1635,67 +1511,6 @@ mod tests {
     }
 
     #[test]
-    fn routing_preserves_stream_slots_and_counts_one_shared_mirror_renderer() {
-        for (routes, slots, processes) in [
-            (
-                vec![
-                    MappingRoute::Mirror { target: "a".into() },
-                    MappingRoute::Mirror { target: "b".into() },
-                ],
-                vec![],
-                1,
-            ),
-            (
-                vec![
-                    MappingRoute::Mirror { target: "a".into() },
-                    MappingRoute::StreamOnly,
-                    MappingRoute::Mirror { target: "b".into() },
-                    MappingRoute::StreamOnly,
-                ],
-                vec![1, 3],
-                3,
-            ),
-            (
-                vec![MappingRoute::StreamOnly, MappingRoute::StreamOnly],
-                vec![0, 1],
-                2,
-            ),
-        ] {
-            let plan = plan(routes);
-            let expected: HashMap<u32, u16> = slots
-                .into_iter()
-                .map(|id| (id, sunshine::default_port_for_slot(id as usize).unwrap()))
-                .collect();
-            assert_eq!(sunshine_ports_for_plan(&plan).unwrap(), expected);
-            assert_eq!(projected_desktop_duplication_processes(&plan), processes);
-        }
-    }
-
-    #[test]
-    fn capture_backend_switches_only_above_the_process_limit() {
-        for mirror in [false, true] {
-            for processes in [4, 5] {
-                let mut routes = vec![MappingRoute::StreamOnly; processes - usize::from(mirror)];
-                if mirror {
-                    routes.push(MappingRoute::Mirror {
-                        target: "physical".into(),
-                    });
-                }
-                let expected = if processes == 4 {
-                    CaptureBackend::Auto
-                } else {
-                    CaptureBackend::Wgc
-                };
-                assert_eq!(
-                    capture_backend_for_plan(&plan(routes)),
-                    expected,
-                    "mirror={mirror}, processes={processes}"
-                );
-            }
-        }
-    }
-
-    #[test]
     fn start_and_restart_cancellation_tracks_stop_and_shutdown() {
         for restart in [false, true] {
             let (tx, rx) = mpsc::channel();
@@ -1834,8 +1649,6 @@ mod tests {
             reporter,
             generation: 1,
             session_id: diagnostics::new_mapping_session_id(),
-            sunshine_ports: HashMap::new(),
-            sunshine_capture: CaptureBackend::Auto,
             cancel: Arc::new(AtomicBool::new(false)),
             recovery: HashMap::new(),
             recovery_jobs: HashMap::new(),

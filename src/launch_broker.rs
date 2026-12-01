@@ -1,5 +1,6 @@
 use std::error::Error;
 use std::ffi::OsString;
+use std::os::windows::ffi::OsStringExt;
 use std::fmt::{Display, Formatter};
 use std::mem::size_of;
 use std::os::windows::process::CommandExt;
@@ -226,12 +227,13 @@ fn poll_host_or_claim<H, C, E>(
 }
 
 fn start_registered_task() -> Result<(), LaunchError> {
-    let system_root = std::env::var_os("SystemRoot")
-        .filter(|value| !value.is_empty())
-        .ok_or_else(|| LaunchError("Windows did not provide the SystemRoot path.".into()))?;
-    let executable = PathBuf::from(system_root)
-        .join("System32")
-        .join("schtasks.exe");
+    use windows::Win32::System::SystemInformation::GetSystemDirectoryW;
+    let mut buffer = vec![0u16; 32_768];
+    let length = unsafe { GetSystemDirectoryW(Some(&mut buffer)) } as usize;
+    if length == 0 || length >= buffer.len() {
+        return Err(LaunchError("Could not resolve the Windows system directory.".into()));
+    }
+    let executable = PathBuf::from(OsString::from_wide(&buffer[..length])).join("schtasks.exe");
     let status = Command::new(&executable)
         .args(["/Run", "/TN", REGISTERED_TASK_NAME])
         .creation_flags(CREATE_NO_WINDOW)

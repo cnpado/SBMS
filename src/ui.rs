@@ -1,4 +1,7 @@
 use std::error::Error;
+use std::ffi::OsString;
+use std::os::windows::ffi::OsStringExt;
+use std::path::PathBuf;
 use std::process::Command;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -20,7 +23,6 @@ use crate::limits::{
     MAX_OUTPUTS, MAX_VIRTUAL_DIMENSION, MILLIMETERS_PER_INCH, valid_physical_millimeters,
 };
 use crate::mapping::{MappingPlan, MappingRoute};
-use crate::network::preferred_lan_ipv4;
 use crate::session_gate::VirtualMode;
 use crate::win32_flyout;
 use crate::win32_tray::{NativeTray, TrayAction, TrayHandle};
@@ -30,7 +32,6 @@ slint::include_modules!();
 
 const STREAM_ONLY_ID: &str = "__stream_only__";
 const DISPLAY_SETTINGS_URI: &str = "ms-settings:display";
-const PROJECT_HOME_URL: &str = "https://github.com/EvanZhu0721/SBMS";
 static INTRO_GENERATION: AtomicU64 = AtomicU64::new(0);
 static PROFILE_SAVE_GENERATION: AtomicU64 = AtomicU64::new(0);
 
@@ -41,7 +42,6 @@ mod handlers;
 mod projection;
 mod refresh_notice;
 mod state;
-mod update_notice;
 
 use diagnostic_view::{open_log_folder, populate_diagnostics};
 use geometry_view::*;
@@ -52,7 +52,7 @@ use handlers::{
 };
 use projection::{hydrate_group, project_group_telemetry, snapshot_group, update_tab_projection};
 use state::{
-    GroupDraft, LoadedGroups, SunshineState, ValidatedGroupDraft, ValidatedStreamFields,
+    GroupDraft, LoadedGroups, ValidatedGroupDraft, ValidatedStreamFields,
     aspect_ratio_from_index, aspect_ratio_option_index, normalize_shared_reference,
     parse_screen_diagonal, parse_stream_refresh_millihz, parse_u32, rotation_from_index,
     rotation_index, rotation_label, set_shared_reference,
@@ -399,16 +399,12 @@ pub fn run_host(_instance: TrayInstance, open_on_start: bool) -> Result<(), Box<
     {
         let ui = flyout.as_weak();
         flyout.on_set_auto_map_on_login(move |enabled| {
-            let Some(ui) = ui.upgrade() else {
-                return;
-            };
+            let Some(ui) = ui.upgrade() else { return; };
             match ConfigProfileStore::default_store()
                 .and_then(|store| store.set_auto_map_on_login(enabled))
             {
                 Ok(()) => ui.set_auto_map_on_login(enabled),
-                Err(error) => {
-                    ui.set_error_text(format!("Couldn’t save login preference: {error}").into())
-                }
+                Err(error) => ui.set_error_text(format!("Couldn’t save login preference: {error}").into()),
             }
         });
     }
@@ -453,17 +449,6 @@ pub fn run_host(_instance: TrayInstance, open_on_start: bool) -> Result<(), Box<
     }
     {
         let flyout_weak = flyout.as_weak();
-        flyout.on_open_project_home(move || {
-            if let Err(error) = open_project_home() {
-                diagnostics::log(Level::Warn, "ui", "open-project-home", None, error.as_str());
-                if let Some(ui) = flyout_weak.upgrade() {
-                    ui.set_error_text(error.into());
-                }
-            }
-        });
-    }
-    {
-        let flyout_weak = flyout.as_weak();
         flyout.on_open_profile_directory(move || {
             if let Err(error) = open_profile_directory() {
                 diagnostics::log(
@@ -480,10 +465,6 @@ pub fn run_host(_instance: TrayInstance, open_on_start: bool) -> Result<(), Box<
         });
     }
 
-    // Keep update failures separate from mapping state and its error indicator.
-    let _updates = update_notice::start(&flyout, tray_handle).map_err(|error| {
-        diagnostics::log(Level::Warn, "update", "startup", None, error.to_string());
-    });
     sender.refresh();
     if open_on_start {
         let play_intro = intro_pending.swap(false, Ordering::AcqRel);
@@ -597,7 +578,7 @@ fn new_group_draft(id: u32, groups: &[GroupDraft], displays: &[DisplayOption]) -
                 })
         })
         .map(|display| display.id.clone());
-    group.stream_only = group.target_id.is_none();
+    group.stream_only = false;
     group
 }
 
@@ -657,12 +638,6 @@ fn apply_event(
             );
             let mut groups = group_state.lock().expect("group drafts poisoned");
             let active = *active_group.lock().expect("active group poisoned");
-            if displays.is_empty()
-                && let Some(group) = groups.get_mut(active)
-                && group.target_id.is_none()
-            {
-                group.stream_only = true;
-            }
             refresh_group_sizing(&mut groups, &displays);
             refresh_group_tab_details(&mut groups, &displays);
             hydrate_group(ui, &tray, &displays, &groups, active);
@@ -701,7 +676,7 @@ fn apply_event(
                     ui.set_state("Stopped".into());
                     ui.set_state_detail(
                         if displays.is_empty() {
-                            "Configure a stream-only screen to start"
+                            "Connect a physical monitor to start"
                         } else {
                             "Choose a target screen to start"
                         }
@@ -725,23 +700,7 @@ fn apply_event(
                 }
             }
         }
-        ControllerEvent::GroupReady(info) => {
-            let mut groups = group_state.lock().expect("group drafts poisoned");
-            if let Some(group) = groups.iter_mut().find(|group| group.id == info.id) {
-                group.telemetry.ready = true;
-                group.telemetry.sunshine_id = info.sunshine_id;
-                group.telemetry.sunshine_state = if !matches!(info.route, MappingRoute::StreamOnly)
-                {
-                    SunshineState::Unavailable
-                } else if group.telemetry.sunshine_id.as_deref().is_some_and(is_guid) {
-                    SunshineState::Starting
-                } else {
-                    SunshineState::Failed
-                };
-            }
-            let active = *active_group.lock().expect("active group poisoned");
-            project_group_telemetry(ui, &tray, &groups, active);
-        }
+        ControllerEvent::GroupReady(_) => {}
         ControllerEvent::Gpu { id, name } => {
             let mut groups = group_state.lock().expect("group drafts poisoned");
             if let Some(group) = groups.iter_mut().find(|group| group.id == id) {
@@ -757,48 +716,6 @@ fn apply_event(
             }
             let active = *active_group.lock().expect("active group poisoned");
             project_group_telemetry(ui, &tray, &groups, active);
-        }
-        ControllerEvent::Sunshine {
-            id,
-            display_id,
-            requested_port,
-            port,
-            error,
-        } => {
-            let mut groups = group_state.lock().expect("group drafts poisoned");
-            let Some((index, group)) = groups.iter_mut().enumerate().find(|(_, group)| {
-                group.id == id
-                    && group.telemetry.sunshine_id.as_deref() == Some(display_id.as_str())
-            }) else {
-                return;
-            };
-            let group_number = index + 1;
-            group.telemetry.sunshine_port = Some(port.unwrap_or(requested_port));
-            if error.is_some() {
-                group.telemetry.sunshine_state = SunshineState::Failed;
-            } else {
-                group.telemetry.sunshine_state = SunshineState::Ready;
-            }
-            let active = *active_group.lock().expect("active group poisoned");
-            project_group_telemetry(ui, &tray, &groups, active);
-            drop(groups);
-
-            if let Some(error) = error {
-                let message = format!("Output {group_number} Sunshine: {error}");
-                let revision = error_revision.fetch_add(1, Ordering::Relaxed) + 1;
-                ui.set_error_text(message.as_str().into());
-                ui.set_diagnostic_summary(message.as_str().into());
-                let ui = ui.as_weak();
-                let error_revision = error_revision.clone();
-                slint::Timer::single_shot(Duration::from_secs(5), move || {
-                    if error_revision.load(Ordering::Relaxed) != revision {
-                        return;
-                    }
-                    if let Some(ui) = ui.upgrade() {
-                        ui.set_error_text("".into());
-                    }
-                });
-            }
         }
         ControllerEvent::State {
             state,
@@ -882,36 +799,27 @@ fn apply_event(
     }
 }
 
-fn sunshine_web_url(base_port: u16) -> Result<String, String> {
-    let web_port = base_port
-        .checked_add(1)
-        .ok_or_else(|| "The Sunshine Web port is outside the valid range".to_string())?;
-    Ok(format!("https://localhost:{web_port}/"))
-}
-
-fn open_sunshine_panel(base_port: u16) -> Result<(), String> {
-    let url = sunshine_web_url(base_port)?;
-    Command::new("explorer.exe")
-        .arg(url)
-        .spawn()
-        .map(|_| ())
-        .map_err(|error| format!("Couldn’t open the Sunshine Web panel: {error}"))
+// Do not resolve an executable through PATH or a writable current directory.
+fn explorer_command() -> Result<Command, String> {
+    use windows::Win32::System::SystemInformation::GetSystemWindowsDirectoryW;
+    let mut buffer = vec![0u16; 32_768];
+    let length = unsafe { GetSystemWindowsDirectoryW(Some(&mut buffer)) } as usize;
+    if length == 0 || length >= buffer.len() {
+        return Err("Could not resolve the Windows system directory".into());
+    }
+    let directory = PathBuf::from(OsString::from_wide(&buffer[..length]));
+    if !directory.is_absolute() {
+        return Err("Windows returned a non-absolute system directory".into());
+    }
+    Ok(Command::new(directory.join("explorer.exe")))
 }
 
 fn open_display_settings() -> Result<(), String> {
-    Command::new("explorer.exe")
+    explorer_command()?
         .arg(DISPLAY_SETTINGS_URI)
         .spawn()
         .map(|_| ())
         .map_err(|error| format!("Couldn’t open Windows display settings: {error}"))
-}
-
-fn open_project_home() -> Result<(), String> {
-    Command::new("explorer.exe")
-        .arg(PROJECT_HOME_URL)
-        .spawn()
-        .map(|_| ())
-        .map_err(|error| format!("Couldn’t open the SBMS repository: {error}"))
 }
 
 fn open_profile_directory() -> Result<(), String> {
@@ -921,7 +829,7 @@ fn open_profile_directory() -> Result<(), String> {
         .parent()
         .ok_or_else(|| "Couldn’t locate the profile folder".to_string())?;
 
-    let mut explorer = Command::new("explorer.exe");
+    let mut explorer = explorer_command()?;
     if profile_path.is_file() {
         explorer.arg(format!("/select,{}", profile_path.display()));
     } else {
@@ -932,17 +840,6 @@ fn open_profile_directory() -> Result<(), String> {
         .spawn()
         .map(|_| ())
         .map_err(|error| format!("Couldn’t open the profile folder: {error}"))
-}
-
-fn refresh_lan_ip(ui: &QuickAccess) {
-    match preferred_lan_ipv4() {
-        Ok(Some(address)) => ui.set_sunshine_lan_ip(address.to_string().into()),
-        Ok(None) => ui.set_sunshine_lan_ip("--".into()),
-        Err(error) => {
-            diagnostics::log(Level::Warn, "ui", "lan-ip", None, error);
-            ui.set_sunshine_lan_ip("--".into());
-        }
-    }
 }
 
 fn surface_transient_error(ui: &QuickAccess, error_revision: &Arc<AtomicU64>, message: &str) {
@@ -967,18 +864,6 @@ fn cancel_start_refresh(ui: &QuickAccess) {
         ui.set_state("Stopped".into());
         ui.set_state_detail("Choose a display to start".into());
     }
-}
-
-fn is_guid(value: &str) -> bool {
-    let bytes = value.as_bytes();
-    bytes.len() == 38
-        && bytes[0] == b'{'
-        && bytes[37] == b'}'
-        && [9, 14, 19, 24].iter().all(|index| bytes[*index] == b'-')
-        && bytes[1..37]
-            .iter()
-            .enumerate()
-            .all(|(index, byte)| [8, 13, 18, 23].contains(&index) || byte.is_ascii_hexdigit())
 }
 
 fn apply_display_overrides(displays: &mut [DisplayOption], overrides: &DisplayOverrides) {
@@ -1477,6 +1362,7 @@ fn selected_display_id(ui: &QuickAccess, index: i32) -> Option<String> {
         .then(|| ui.get_display_ids().row_data(index as usize))
         .flatten()
         .map(|id| id.to_string())
+        .filter(|id| !id.is_empty())
 }
 
 fn selected_reference_source(ui: &QuickAccess) -> Option<ReferenceSource> {
@@ -1826,19 +1712,12 @@ fn reposition_after_layout(ui: slint::Weak<QuickAccess>) {
 }
 
 fn show_flyout(ui: &QuickAccess, play_intro: bool) {
-    if !ui.window().is_visible() {
-        ui.set_update_visible(ui.get_update_ready());
-    }
-    let intro_generation = (play_intro && !ui.get_update_visible())
+    let intro_generation = play_intro
         .then(|| INTRO_GENERATION.fetch_add(1, Ordering::AcqRel) + 1);
-    if ui.get_update_visible() {
-        ui.set_intro_active(false);
-    }
     if intro_generation.is_some() {
         ui.set_intro_stage(0);
         ui.set_intro_active(true);
     }
-    refresh_lan_ip(ui);
     win32_flyout::position(ui.window());
 
     // Slint 1.17's winit software renderer can retain a reused-buffer cache
@@ -2652,53 +2531,14 @@ mod tests {
         assert!(!tray.monitor().error);
         assert!(!tray.monitor().valid);
         let target_index = ui.get_selected_display();
-        let stream_index = ui.get_display_ids().row_count() as i32 - 1;
-        ui.set_selected_display(stream_index);
-        ui.invoke_display_selected();
-        assert_monitor();
-        assert!(tray.monitor().not_a_number);
-        apply(mapping_state("Running", true, ""));
-        let sunshine_id = "{12345678-1234-1234-1234-123456789abc}";
-        apply(ControllerEvent::Gpu {
-            id: 0,
-            name: Some("Actual GPU".into()),
-        });
+        let placeholder = ui.get_display_ids().row_count() as i32 - 1;
+        assert_eq!(ui.get_display_ids().row_data(placeholder as usize).unwrap(), "");
+        assert!(!ui.get_stream_only());
+        apply(ControllerEvent::Gpu { id: 0, name: Some("Actual GPU".into()) });
         assert_eq!(ui.get_actual_gpu(), "Actual GPU");
         apply(ControllerEvent::Gpu { id: 0, name: None });
         assert_eq!(ui.get_actual_gpu(), "");
-        apply(ControllerEvent::GroupReady(
-            crate::mapping::MappingGroupInfo {
-                id: 0,
-                mode: crate::session_gate::VirtualMode::default(),
-                rotation: Rotation::Deg0,
-                route: crate::mapping::MappingRoute::StreamOnly,
-                source_id: String::new(),
-                source_device_name: String::new(),
-                sunshine_id: Some(sunshine_id.into()),
-            },
-        ));
-        let sunshine = |error: Option<&str>| ControllerEvent::Sunshine {
-            id: 0,
-            display_id: sunshine_id.into(),
-            requested_port: 47989,
-            port: None,
-            error: error.map(str::to_owned),
-        };
-        apply(sunshine(Some("Sunshine failed")));
-        assert!(tray.monitor().error);
-        assert!(!tray.monitor().not_a_number);
-        // Recovery of either source must leave the other source's error visible.
-        apply(mapping_state("Running", true, ""));
-        assert!(tray.monitor().error);
-        apply(mapping_state("Degraded", true, "capture failed"));
-        apply(sunshine(None));
-        assert!(tray.monitor().error);
-        apply(mapping_state("Running", true, ""));
-        assert!(!tray.monitor().error);
-        assert!(tray.monitor().not_a_number);
-        apply(mapping_state("Stopped", false, ""));
         ui.set_selected_display(target_index);
-        ui.invoke_display_selected();
         assert!(ui.get_geometry_configured());
         assert_eq!(ui.get_geometry_summary(), "2560 × 1440");
         assert_eq!(ui.get_geometry_summary_detail(), "Planned · 60 Hz");
@@ -2761,10 +2601,11 @@ mod tests {
             })
         );
         assert_eq!(reference.rotation, Rotation::Deg90);
+        let physical_count = displays.lock().unwrap().len();
         for _ in 0..6 {
             ui.invoke_add_group();
         }
-        assert_eq!(groups.lock().unwrap().len(), 8);
+        assert_eq!(groups.lock().unwrap().len(), physical_count);
         assert!(
             groups
                 .lock()
@@ -2782,7 +2623,7 @@ mod tests {
         assert_eq!(ui.get_tab_labels().row_data(1).unwrap(), "2");
         let mut restored = super::loaded_groups(store.load_active().unwrap());
         super::refresh_group_sizing(&mut restored.groups, &displays.lock().unwrap());
-        assert_eq!(restored.groups.len(), 7);
+        assert_eq!(restored.groups.len(), physical_count - 1);
         assert!(
             restored
                 .groups
@@ -2856,21 +2697,8 @@ mod tests {
             &profile,
         ));
 
-        // Only unfinished stream groups remain: the transitional seed must carry
-        // the full manual settings even when there is no sizing mirror left.
-        while groups
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|group| group.sizing.is_some())
-        {
-            ui.invoke_remove_group(0);
-        }
-        let restored = super::loaded_groups(store.load_active().unwrap());
-        assert!(!restored.groups.is_empty());
-        assert!(restored.groups.iter().all(|group| group.stream_only
-            && group.sizing.is_none()
-            && group.reference_geometry == Some(reference)));
+        // A local build cannot add a group beyond its available physical monitors.
+        assert!(groups.lock().unwrap().iter().all(|group| !group.stream_only));
 
         // Exercise the actual model: editing and resetting one row retain the
         // model instance and the other screen's draft, including invalid input.

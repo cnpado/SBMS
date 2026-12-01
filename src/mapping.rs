@@ -330,6 +330,18 @@ impl MappingSession {
     ) -> Result<Self, MappingError> {
         plan.validate()?;
         check_start_cancelled(cancel)?;
+        if !crate::ENABLE_REMOTE_STREAMING
+            && let Some(group) = plan
+                .groups
+                .iter()
+                .find(|group| matches!(group.route, MappingRoute::StreamOnly))
+        {
+            return Err(group_stage(
+                group.id,
+                "plan",
+                "Remote streaming is disabled in this local-only build",
+            ));
+        }
         let explicit_adapter = gpu_adapter::resolve(plan.preferred_gpu.as_deref())
             .map_err(|error| stage("gpu", error))?;
         let displays = active_displays().map_err(|error| stage("target", error))?;
@@ -2018,6 +2030,17 @@ mod tests {
             primary: false,
             virtual_display: true,
         }
+    }
+
+    #[test]
+    fn local_only_rejects_streaming_before_hardware() {
+        assert!(!crate::ENABLE_REMOTE_STREAMING);
+        let plan = MappingPlan::new(vec![group(0, MappingRoute::StreamOnly)]).unwrap();
+        let Err(error) = MappingSession::start_plan(plan) else {
+            panic!("stream-only mapping unexpectedly started");
+        };
+        assert_eq!(error.stage(), "plan");
+        assert!(error.message().contains("Remote streaming is disabled"));
     }
 
     #[test]

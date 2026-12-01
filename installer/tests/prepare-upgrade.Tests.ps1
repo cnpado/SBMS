@@ -47,55 +47,21 @@ Describe 'PrepareUpgrade maintenance contract' {
         $env:LOCALAPPDATA = $script:previousLocalAppData
     }
 
-    It 'stops the tray before preserving only persistent configuration in an owned snapshot' {
+    It 'stops the tray without creating elevated backups in user state' {
         Mock Assert-InstallIdentity {}
-        Mock Stop-Sbms {
-            Test-Path -LiteralPath (Join-Path $script:userStateRoot 'upgrade-backups') |
-                Should Be $false
-            $script:trayStopped = $true
-        }
-        $script:trayStopped = $false
-        $expected = @{
-            'config-v1.json' = '{"version":1,"target":"legacy"}'
-            'config-v2.json' = '{"version":2,"groups":[{"id":0}]}'
-            'config-profiles-v1.json' = '{"version":1,"active_profile":"default","profiles":[]}'
-            'display-overrides-v1.json' = '{"version":1,"displays":{}}'
-        }
-        foreach ($entry in $expected.GetEnumerator()) {
-            [IO.File]::WriteAllText(
-                (Join-Path $script:userStateRoot $entry.Key),
-                $entry.Value,
-                [Text.UTF8Encoding]::new($false)
-            )
-        }
-        [IO.File]::WriteAllText(
-            (Join-Path $script:userStateRoot 'unrelated.txt'),
-            'must not be copied',
-            [Text.UTF8Encoding]::new($false)
-        )
+        Mock Assert-SbmsInstallPath {}
+        Mock Stop-Sbms {}
+        Mock Backup-SbmsConfiguration { throw 'Unexpected elevated profile backup' }
+        $config = Join-Path $script:userStateRoot 'config-v2.json'
+        [IO.File]::WriteAllText($config, '{"version":2}', [Text.Encoding]::UTF8)
 
         Prepare-SbmsUpgrade
-        $script:trayStopped | Should Be $true
-        $snapshot = @(
-            Get-ChildItem -LiteralPath (
-                Join-Path $script:userStateRoot 'upgrade-backups'
-            ) -Directory
-        )
-        $snapshot.Count | Should Be 1
-        $snapshot = $snapshot[0]
 
-        foreach ($entry in $expected.GetEnumerator()) {
-            $copy = Join-Path $snapshot.FullName $entry.Key
-            Test-Path -LiteralPath $copy -PathType Leaf | Should Be $true
-            [IO.File]::ReadAllText($copy, [Text.Encoding]::UTF8) |
-                Should Be $entry.Value
-        }
-        Test-Path -LiteralPath (
-            Join-Path $snapshot.FullName 'unrelated.txt'
-        ) | Should Be $false
-        Test-OwnedUpgradeSnapshot -Snapshot $snapshot -BackupRoot (
-            Join-Path $script:userStateRoot 'upgrade-backups'
-        ) | Should Be $true
+        Assert-MockCalled Stop-Sbms -Times 1 -Exactly -Scope It
+        Assert-MockCalled Backup-SbmsConfiguration -Times 0 -Exactly -Scope It
+        Test-Path -LiteralPath (Join-Path $script:userStateRoot 'upgrade-backups') |
+            Should Be $false
+        [IO.File]::ReadAllText($config, [Text.Encoding]::UTF8) | Should Be '{"version":2}'
     }
 
     It 'adds a fresh snapshot on repeat upgrade and preserves retained history' {

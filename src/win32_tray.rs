@@ -129,6 +129,7 @@ impl TrayHandle {
         post_status_update(hwnd);
     }
 
+    #[cfg(test)]
     pub fn set_update_ready(&self, ready: bool) {
         let mut state = lock_state(&self.0);
         if state.update_ready == ready {

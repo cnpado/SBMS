@@ -18,6 +18,8 @@ AppVersion={#AppVersion}
 VersionInfoVersion={#AppVersion}.{#AppRevision}
 AppPublisher={#AppPublisher}
 DefaultDirName={autopf64}\SBMS
+DisableDirPage=yes
+UsePreviousAppDir=no
 DefaultGroupName=SBMS
 DisableProgramGroupPage=yes
 ArchitecturesAllowed=x64compatible
@@ -56,7 +58,6 @@ Source: "driver-trust.ps1"; DestDir: "{app}\installer"; Flags: ignoreversion
 #ifdef LocalCertificateThumbprint
 Source: "..\target\driver\SBMS.cer"; DestDir: "{app}\driver"; Flags: ignoreversion
 #endif
-Source: "manage-sunshine-instance.ps1"; DestDir: "{app}\installer"; Flags: ignoreversion
 Source: "..\NOTICE.md"; DestDir: "{app}\licenses"; Flags: ignoreversion
 Source: "..\LICENSE"; DestDir: "{app}\licenses"; DestName: "GPL-3.0.txt"; Flags: ignoreversion
 Source: "..\LICENSES\MS-PL.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
@@ -81,8 +82,7 @@ Type: files; Name: "{app}\driver\IddSampleDriver.cer"
 Type: filesandordirs; Name: "{app}\driver\IddSampleDriver"
 
 [UninstallDelete]
-; A deliberate uninstall removes configuration, display overrides, and diagnostics.
-Type: filesandordirs; Name: "{localappdata}\SBMS"
+; Preserve user-controlled configuration and logs; remove manually without elevation.
 Type: files; Name: "{app}\diagnose-sbms.ps1"
 Type: files; Name: "{app}\install-sbms-driver.ps1"
 Type: files; Name: "{app}\install-sbms-program-files.ps1"
@@ -102,7 +102,6 @@ Name: "{group}\Uninstall SBMS"; Filename: "{uninstallexe}"
 [Code]
 var
   MaintenanceLogPath: String;
-  TrustCertificate: Boolean;
   DriverRestartRequired: Boolean;
   MaintenanceFailed: Boolean;
 
@@ -191,8 +190,6 @@ begin
     Parameters := Parameters + ' -DiagnosticLogPath "' + DetailLogPath + '"'
   else
     LogMaintenanceOutput('Could not initialize detailed log: ' + DetailLogPath, True, False);
-  if (Action = 'Install') and TrustCertificate then
-    Parameters := Parameters + ' -TrustCertificate';
   Result := ExecAndLogOutput(
     PowerShellPath(),
     Parameters,
@@ -221,29 +218,22 @@ var
   ScriptPath: String;
 begin
   Result := '';
+  { Elevated executables must be installed in the default Program Files directory. }
+  if CompareText(RemoveBackslashUnlessRoot(ExpandConstant('{app}')),
+    RemoveBackslashUnlessRoot(ExpandConstant('{autopf64}\SBMS'))) <> 0 then
+  begin
+    Result := 'The local-only build must be installed in the default Program Files directory.';
+    exit;
+  end;
 #ifdef LocalCertificateThumbprint
   if not (
     RegKeyExists(HKLM64, 'SOFTWARE\Microsoft\SystemCertificates\ROOT\Certificates\{#LocalCertificateThumbprint}') and
     RegKeyExists(HKLM64, 'SOFTWARE\Microsoft\SystemCertificates\TrustedPublisher\Certificates\{#LocalCertificateThumbprint}')) then
   begin
-    if WizardSilent then
-    begin
-      Result := 'This build uses a self-signed driver certificate. Run Setup interactively to review and approve certificate trust.';
-      exit;
-    end;
-    if not TrustCertificate then
-      TrustCertificate := MsgBox(
-        'This build uses a self-signed SBMS driver certificate, not Microsoft certification.' + #13#10#13#10 +
-        'To install the driver, Setup must add its signing certificate to this computer''s Trusted Root and Trusted Publishers stores. Windows will trust other code signed with this certificate too.' + #13#10#13#10 +
-        'Certificate: {#LocalCertificateThumbprint}' + #13#10#13#10 +
-        'No Secure Boot or driver-signature enforcement settings will be changed. The certificate remains trusted after uninstall.' + #13#10#13#10 +
-        'Do you approve trusting this certificate?',
-        mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES;
-    if not TrustCertificate then
-    begin
-      Result := 'Certificate trust was not approved. No installation changes were started.';
-      exit;
-    end;
+    Result := 'The self-signed driver certificate is not already trusted. ' +
+      'Setup does not add root certificates. Use an independently verified signing certificate ' +
+      'and follow your administrator trust policy before installing. Thumbprint: {#LocalCertificateThumbprint}';
+    exit;
   end;
 #endif
   if DirExists(ExpandConstant('{app}')) then
@@ -257,7 +247,7 @@ begin
       ResultCode) then
       Result := MaintenanceFailure('Could not start the SBMS upgrade preparation helper.')
     else if ResultCode <> 0 then
-      Result := MaintenanceFailure('The existing SBMS session or configuration could not be preserved safely. Setup was cancelled.');
+      Result := MaintenanceFailure('The existing SBMS session could not be stopped safely. Setup was cancelled.');
   end;
 end;
 

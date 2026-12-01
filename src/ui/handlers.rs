@@ -175,46 +175,6 @@ pub(super) fn register_lifecycle_handlers(
         }
     });
 
-    let flyout_weak = flyout.as_weak();
-    let sunshine_state = state.clone();
-    let sunshine_error_revision = error_revision.clone();
-    flyout.on_open_sunshine_panel(move || {
-        let Some(ui) = flyout_weak.upgrade() else {
-            return;
-        };
-        let groups = sunshine_state.groups.lock().expect("group drafts poisoned");
-        let active = *sunshine_state
-            .active_group
-            .lock()
-            .expect("active group poisoned");
-        let Some(port) = groups
-            .get(active)
-            .filter(|group| {
-                group.stream_only
-                    && group.telemetry.ready
-                    && group.telemetry.sunshine_state == SunshineState::Ready
-            })
-            .and_then(|group| group.telemetry.sunshine_port)
-        else {
-            surface_transient_error(
-                &ui,
-                &sunshine_error_revision,
-                "This Sunshine instance is not ready yet",
-            );
-            return;
-        };
-        drop(groups);
-        if let Err(error) = open_sunshine_panel(port) {
-            diagnostics::log(
-                Level::Warn,
-                "ui",
-                "open-sunshine-panel",
-                None,
-                error.as_str(),
-            );
-            surface_transient_error(&ui, &sunshine_error_revision, &error);
-        }
-    });
 }
 
 pub(super) fn register_profile_handlers(
@@ -924,6 +884,10 @@ pub(super) fn register_group_handlers(flyout: &QuickAccess, state: &HandlerState
                 .find(|id| groups.iter().all(|group| group.id != *id))
                 .expect("mapping group capacity and ids diverged");
             let mut group = new_group_draft(id, &groups, &displays);
+            if group.target_id.is_none() {
+                ui.set_error_text("No unused physical monitor is available".into());
+                return;
+            }
             group.tab_detail = group_tab_detail(&group, &displays);
             groups.push(group);
             refresh_group_sizing(&mut groups, &displays);

@@ -1,6 +1,5 @@
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use crate::diagnostics::{self, Level, Record};
 
@@ -94,7 +93,7 @@ pub(super) fn open_log_folder() -> Result<(), String> {
     let path = diagnostics::default_log_path()
         .map_err(|error| format!("Couldn’t locate the log folder: {error}"))?;
     let folder = ensure_log_folder(&path)?;
-    Command::new("explorer.exe")
+    super::explorer_command()?
         .arg(folder)
         .spawn()
         .map(|_| ())

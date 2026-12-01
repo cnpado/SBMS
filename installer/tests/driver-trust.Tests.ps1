@@ -1,7 +1,7 @@
 ﻿$ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
-Describe 'Explicit driver certificate trust' {
+Describe 'Read-only driver certificate trust' {
     BeforeAll {
         . (Join-Path $PSScriptRoot '..\driver-trust.ps1')
         $script:driverInf = Join-Path $TestDrive 'SBMSIndirectDisplay.inf'
@@ -19,14 +19,14 @@ Describe 'Explicit driver certificate trust' {
         $script:events = [Collections.Generic.List[string]]::new()
         Mock Invoke-SbmsCertificateStore {
             param($Name, $Certificate, $Action)
-            if ($Action -eq 'Contains') { return $script:trusted[$Name] }
+            if ($Action -ne 'Contains') { throw 'Certificate mutation is forbidden' }
             $script:events.Add("$Action/$Name")
-            $script:trusted[$Name] = $Action -eq 'Add'
+            return $script:trusted[$Name]
         }
         Mock Get-AuthenticodeSignature {
             [pscustomobject]@{ SignerCertificate = $script:testCertificate; Status = 'Valid' }
         }
-        Mock pnputil.exe { $global:LASTEXITCODE = 0 }
+        Mock Invoke-SbmsDriverPnPUtil { 0 }
     }
 
     AfterAll {
@@ -40,83 +40,71 @@ Describe 'Explicit driver certificate trust' {
         { Invoke-SbmsDriverInstall -DriverInf $script:driverInf -TrustCertificate } |
             Should Throw 'does not match'
         Assert-MockCalled Invoke-SbmsCertificateStore -Times 0 -Exactly -Scope It
-        Assert-MockCalled pnputil.exe -Times 0 -Exactly -Scope It
+        Assert-MockCalled Invoke-SbmsDriverPnPUtil -Times 0 -Exactly -Scope It
     }
 
-    It 'does not add trust without explicit approval' {
-        { Invoke-SbmsDriverInstall -DriverInf $script:driverInf } | Should Throw 'explicitly approve'
-        $script:events.Count | Should Be 0
-        Assert-MockCalled pnputil.exe -Times 0 -Exactly -Scope It
+    It 'rejects missing trust even when the legacy approval flag is supplied' {
+        { Invoke-SbmsDriverInstall -DriverInf $script:driverInf -TrustCertificate } |
+            Should Throw 'not already trusted'
+        ($script:events -join ',') | Should Be 'Contains/Root'
+        Assert-MockCalled Invoke-SbmsDriverPnPUtil -Times 0 -Exactly -Scope It
     }
 
-    It 'rejects a corrupted signed driver before adding trust' {
+    It 'rejects a missing publisher entry even with a trusted root' {
+        $script:trusted.Root = $true
+        { Invoke-SbmsDriverInstall -DriverInf $script:driverInf } |
+            Should Throw 'not already trusted'
+        ($script:events -join ',') | Should Be 'Contains/Root,Contains/TrustedPublisher'
+        $script:trusted.Root | Should Be $true
+        $script:trusted.TrustedPublisher | Should Be $false
+        Assert-MockCalled Invoke-SbmsDriverPnPUtil -Times 0 -Exactly -Scope It
+    }
+
+    It 'rejects a corrupted signature before consulting trust' {
         Mock Get-AuthenticodeSignature {
             [pscustomobject]@{ SignerCertificate = $script:testCertificate; Status = 'HashMismatch' }
         }
-        { Invoke-SbmsDriverInstall -DriverInf $script:driverInf -TrustCertificate } |
+        { Invoke-SbmsDriverInstall -DriverInf $script:driverInf } |
             Should Throw 'signature validation failed'
         Assert-MockCalled Invoke-SbmsCertificateStore -Times 0 -Exactly -Scope It
-        Assert-MockCalled pnputil.exe -Times 0 -Exactly -Scope It
+        Assert-MockCalled Invoke-SbmsDriverPnPUtil -Times 0 -Exactly -Scope It
     }
 
-    It 'rolls back the first addition if the second store rejects the import' {
-        Mock Invoke-SbmsCertificateStore {
-            param($Name, $Certificate, $Action)
-            if ($Action -eq 'Contains') { return $false }
-            $script:events.Add("$Action/$Name")
-            if ($Action -eq 'Add' -and $Name -eq 'TrustedPublisher') { throw 'import denied' }
-        }
-        { Invoke-SbmsDriverInstall -DriverInf $script:driverInf -TrustCertificate } |
-            Should Throw 'import denied'
-        ($script:events -join ',') | Should Be 'Add/Root,Add/TrustedPublisher,Remove/Root'
-        Assert-MockCalled pnputil.exe -Times 0 -Exactly -Scope It
-    }
-
-    It 'preserves pre-existing Root trust when installation fails' {
+    It 'preserves both pre-existing trust entries if driver installation fails' {
         $script:trusted.Root = $true
-        Mock pnputil.exe { $global:LASTEXITCODE = 5 }
-        { Invoke-SbmsDriverInstall -DriverInf $script:driverInf -TrustCertificate } |
+        $script:trusted.TrustedPublisher = $true
+        Mock Invoke-SbmsDriverPnPUtil { 5 }
+        { Invoke-SbmsDriverInstall -DriverInf $script:driverInf } |
             Should Throw 'exit code 5'
-        ($script:events -join ',') | Should Be 'Add/TrustedPublisher,Remove/TrustedPublisher'
+        ($script:events -join ',') | Should Be 'Contains/Root,Contains/TrustedPublisher'
         $script:trusted.Root | Should Be $true
+        $script:trusted.TrustedPublisher | Should Be $true
     }
 
-    It 'rolls back both new entries on invalid signature after trust and never installs' {
+    It 'rejects an untrusted signature even if both stores contain the certificate' {
+        $script:trusted.Root = $true
+        $script:trusted.TrustedPublisher = $true
         Mock Get-AuthenticodeSignature {
             [pscustomobject]@{ SignerCertificate = $script:testCertificate; Status = 'NotTrusted' }
         }
-        { Invoke-SbmsDriverInstall -DriverInf $script:driverInf -TrustCertificate } |
+        { Invoke-SbmsDriverInstall -DriverInf $script:driverInf } |
             Should Throw 'signature validation failed'
-        ($script:events -join ',') | Should Be 'Add/Root,Add/TrustedPublisher,Remove/Root,Remove/TrustedPublisher'
-        Assert-MockCalled pnputil.exe -Times 0 -Exactly -Scope It
+        Assert-MockCalled Invoke-SbmsDriverPnPUtil -Times 0 -Exactly -Scope It
     }
 
-    It 'continues rollback and preserves the original failure if one removal fails' {
-        Mock pnputil.exe { $global:LASTEXITCODE = 5 }
-        Mock Invoke-SbmsCertificateStore {
-            param($Name, $Certificate, $Action)
-            if ($Action -eq 'Contains') { return $false }
-            $script:events.Add("$Action/$Name")
-            if ($Action -eq 'Remove' -and $Name -eq 'Root') { throw 'rollback denied' }
-        }
-        { Invoke-SbmsDriverInstall -DriverInf $script:driverInf -TrustCertificate -WarningAction SilentlyContinue } |
-            Should Throw 'exit code 5'
-        ($script:events -join ',') | Should Be 'Add/Root,Add/TrustedPublisher,Remove/Root,Remove/TrustedPublisher'
-    }
-
-    It 'retains approved trust after restart-required success and reuses it on reinstall' {
-        Mock pnputil.exe { $global:LASTEXITCODE = 3010 }
+    It 'propagates restart status without altering independently established trust' {
+        $script:trusted.Root = $true
+        $script:trusted.TrustedPublisher = $true
+        Mock Invoke-SbmsDriverPnPUtil { 3010 }
         $restartRequired = $false
-        Invoke-SbmsDriverInstall -DriverInf $script:driverInf -TrustCertificate `
+        Invoke-SbmsDriverInstall -DriverInf $script:driverInf `
             -RestartRequired ([ref]$restartRequired) | Should Match 'restart'
         $restartRequired | Should Be $true
-        ($script:events -join ',') | Should Be 'Add/Root,Add/TrustedPublisher'
 
-        $script:events.Clear()
-        Mock pnputil.exe { $global:LASTEXITCODE = 0 }
+        Mock Invoke-SbmsDriverPnPUtil { 0 }
         Invoke-SbmsDriverInstall -DriverInf $script:driverInf -RestartRequired ([ref]$restartRequired)
         $restartRequired | Should Be $false
-        $script:events.Count | Should Be 0
-        Assert-MockCalled pnputil.exe -Times 2 -Exactly -Scope It
+        ($script:events -join ',') | Should Be 'Contains/Root,Contains/TrustedPublisher,Contains/Root,Contains/TrustedPublisher'
+        Assert-MockCalled Invoke-SbmsDriverPnPUtil -Times 2 -Exactly -Scope It
     }
 }

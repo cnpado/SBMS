@@ -199,43 +199,6 @@ function Stop-Sbms {
     throw 'An installed SBMS process did not stop within 30 seconds.'
 }
 
-function Stop-ManagedSunshineInstances {
-    $manager = Join-Path $InstallRoot 'installer\manage-sunshine-instance.ps1'
-    if (-not (Test-Path -LiteralPath $manager -PathType Leaf)) {
-        return
-    }
-
-    $powershell = Join-Path $PSHOME 'powershell.exe'
-    $managerArgs = @(
-        '-NoLogo'
-        '-NoProfile'
-        '-NonInteractive'
-        '-ExecutionPolicy'
-        'Bypass'
-        '-File'
-        $manager
-        '-Action'
-        'StopAll'
-    )
-    $output = @(& $powershell @managerArgs 2>&1)
-    $exitCode = $LASTEXITCODE
-    $jsonLine = $output |
-        Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) } |
-        Select-Object -Last 1
-    if ($exitCode -ne 0 -or $null -eq $jsonLine) {
-        throw "Managed Sunshine cleanup failed with exit code $exitCode."
-    }
-
-    try {
-        $result = [string]$jsonLine | ConvertFrom-Json
-    } catch {
-        throw "Managed Sunshine cleanup returned an invalid result: $jsonLine"
-    }
-    if (-not [bool]$result.ok) {
-        throw "Managed Sunshine cleanup failed: $($result.message)"
-    }
-}
-
 function Test-OwnedUpgradeSnapshot {
     param(
         [Parameter(Mandatory)]
@@ -342,10 +305,61 @@ function Backup-SbmsConfiguration {
     }
 }
 
+# Refuse known unsafe installation paths before starting old binaries or
+# registering an elevated task. This is a conservative preflight, not an
+# exhaustive effective-access or TOCTOU audit.
+function Assert-SbmsInstallPath {
+    $expected = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'SBMS'
+    if (-not [string]::Equals([IO.Path]::GetFullPath($InstallRoot),
+            [IO.Path]::GetFullPath($expected), [StringComparison]::OrdinalIgnoreCase)) {
+        throw 'SBMS must be installed under the default Program Files directory.'
+    }
+    $paths = @(
+        [IO.Directory]::GetParent($expected).FullName
+        $expected
+        (Join-Path $expected 'installer')
+        (Join-Path $expected 'driver')
+        $tray
+        $cli
+        (Join-Path $expected 'installer\maintenance.ps1')
+        (Join-Path $expected 'installer\driver-trust.ps1')
+        $driverInf
+        (Join-Path $expected 'driver\SBMSIndirectDisplay.dll')
+        (Join-Path $expected 'driver\SBMSIndirectDisplay.cat')
+        (Join-Path $expected 'driver\SBMS.cer')
+    )
+    $broad = @('S-1-1-0', 'S-1-5-11', 'S-1-5-32-545', 'S-1-5-4', 'S-1-5-32-546')
+    $writeMask = [Security.AccessControl.FileSystemRights]::WriteData -bor
+        [Security.AccessControl.FileSystemRights]::AppendData -bor
+        [Security.AccessControl.FileSystemRights]::Delete -bor
+        [Security.AccessControl.FileSystemRights]::DeleteSubdirectoriesAndFiles -bor
+        [Security.AccessControl.FileSystemRights]::WriteAttributes -bor
+        [Security.AccessControl.FileSystemRights]::WriteExtendedAttributes -bor
+        [Security.AccessControl.FileSystemRights]::ChangePermissions -bor
+        [Security.AccessControl.FileSystemRights]::TakeOwnership
+    foreach ($path in $paths) {
+        $item = Get-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+        if (-not $item) { continue }
+        if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+            throw "Unsafe reparse point in SBMS installation: $path"
+        }
+        $acl = Get-Acl -LiteralPath $path
+        foreach ($ace in $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
+            if ($ace.IdentityReference.Value -in $broad -and
+                $ace.AccessControlType -eq [Security.AccessControl.AccessControlType]::Allow -and
+                ($ace.PropagationFlags -band [Security.AccessControl.PropagationFlags]::InheritOnly) -eq 0 -and
+                ($ace.FileSystemRights -band $writeMask) -ne 0) {
+                throw "Broad writable permissions in SBMS installation: $path"
+            }
+        }
+    }
+}
+
 function Prepare-SbmsUpgrade {
     Assert-InstallIdentity | Out-Null
+    Assert-SbmsInstallPath
     Stop-Sbms
-    Backup-SbmsConfiguration
+    # Do not write backups in ordinary-user directories as administrator.
 }
 
 function Get-VerifiedTask {
@@ -479,6 +493,8 @@ namespace SBMS {
 function Install-SbmsTask {
     param([switch]$DeferStart)
 
+    Assert-SbmsInstallPath
+
     $script:maintenanceStage = 'Build startup task'
     $interactive = Assert-InstallIdentity
     Write-MaintenanceDiagnostic "Task=$taskPath$taskName; Account=$($interactive.Name); SID=$($interactive.Sid); DeferStart=$DeferStart"
@@ -607,7 +623,8 @@ function Remove-DriverPackages {
 
     foreach ($package in $Packages) {
         $nativeArgs = @('/delete-driver', $package.Name, '/uninstall')
-        & pnputil.exe @nativeArgs
+        $pnpUtil = Join-Path ([Environment]::SystemDirectory) 'pnputil.exe'
+        & $pnpUtil @nativeArgs
         if ($LASTEXITCODE -ne 0) {
             throw "pnputil delete-driver $($package.Name) failed with exit code $LASTEXITCODE"
         }
@@ -618,7 +635,8 @@ function Remove-SbmsDriver {
     $device = Get-PnpDevice -InstanceId $deviceInstance `
         -ErrorAction SilentlyContinue
     if ($device) {
-        & pnputil.exe /remove-device $deviceInstance
+        $pnpUtil = Join-Path ([Environment]::SystemDirectory) 'pnputil.exe'
+        & $pnpUtil /remove-device $deviceInstance
         if ($LASTEXITCODE -ne 0) {
             throw "pnputil remove-device failed with exit code $LASTEXITCODE"
         }
@@ -628,6 +646,7 @@ function Remove-SbmsDriver {
 
 function Test-UninstallPreflight {
     Assert-InstallIdentity | Out-Null
+    Assert-SbmsInstallPath
     Get-InstalledSbmsProcesses | Out-Null
     Get-OwnedTask | Out-Null
     Get-LegacyOwnedTask | Out-Null
@@ -688,7 +707,6 @@ function Install-Sbms {
 function Uninstall-Sbms {
     Test-UninstallPreflight
     Stop-Sbms
-    Stop-ManagedSunshineInstances
     $taskSnapshots = @(Get-OwnedTaskSnapshots)
     Remove-SbmsTask
     try {

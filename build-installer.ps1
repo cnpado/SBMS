@@ -77,7 +77,6 @@ $required = @(
     (Join-Path $driver 'SBMSIndirectDisplay.dll'),
     (Join-Path $driver 'SBMSIndirectDisplay.cat'),
     $manifest,
-    (Join-Path $repository 'installer\manage-sunshine-instance.ps1'),
     $InnoCompiler
 )
 foreach ($path in $required) {
@@ -125,7 +124,7 @@ if ($signedBuild) {
     $driverSignature = Get-AuthenticodeSignature -LiteralPath (Join-Path $driver 'SBMSIndirectDisplay.cat')
     $signer = $driverSignature.SignerCertificate
     if ($signer.Subject -eq $signer.Issuer) {
-        # Ship only the public certificate; Setup requires explicit trust consent.
+        # Ship only the public certificate; Setup requires independently established trust.
         [IO.File]::WriteAllBytes(
             (Join-Path $driver 'SBMS.cer'),
             $signer.Export([Security.Cryptography.X509Certificates.X509ContentType]::Cert))
@@ -162,14 +161,3 @@ if ($signedBuild) {
 }
 Write-Host "installer_package=$package"
 Write-Host "installer_signed=$signedBuild"
-if ($signedBuild -and $OutputSuffix -eq '') {
-    $updateManifest = Join-Path $installer 'update.json'
-    $updateMetadata = [ordered]@{
-        version = $version
-        revision = $updateRevision
-        size = (Get-Item -LiteralPath $package).Length
-    } | ConvertTo-Json
-    [IO.File]::WriteAllText($updateManifest, $updateMetadata, [Text.UTF8Encoding]::new($false))
-    Write-Host "update_package=$package"
-    Write-Host "update_manifest=$updateManifest"
-}

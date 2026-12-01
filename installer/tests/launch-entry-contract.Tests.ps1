@@ -142,6 +142,7 @@ Describe 'SBMS launch entry contract' {
             }
         }
 
+        Mock Assert-SbmsInstallPath {}
         Install-SbmsTask -DeferStart:$DeferStart
 
         Assert-MockCalled New-ScheduledTaskAction -Times 1 -Exactly -Scope It `

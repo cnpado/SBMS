@@ -1,6 +1,9 @@
+# SBMS Local fork
+
+> 개인용 오프라인 포크입니다. 원격 스트리밍과 자동 업데이트는 제거되었습니다. 원본 프로젝트 설명은 아래에 참고용으로 보존합니다. 원본 릴리스 대신 [로컬 빌드 및 서명 안내](SECURITY-HARDENING.md)를 사용하세요. 아직 Windows 검증 전입니다.
+
 ![SBMS banner](assets/sbms-banner.png?v=75f6b3b)
 
-![README views](https://komarev.com/ghpvc/?username=EvanZhu0721-SBMS&label=Visitors&base=3312&color=007ec6 "README views, starting at 3312")
 [![GitHub stars](https://img.shields.io/github/stars/EvanZhu0721/SBMS?style=social)](https://github.com/EvanZhu0721/SBMS/stargazers)
 [![Project video on Bilibili](https://img.shields.io/badge/Project%20video-Bilibili-00A1D6?logo=bilibili&logoColor=white)](https://www.bilibili.com/video/BV13vsf6DE8W/)
 [![Total commits on main](https://img.shields.io/github/commit-activity/t/EvanZhu0721/SBMS/main?label=Commits)](https://github.com/EvanZhu0721/SBMS/commits/main/)

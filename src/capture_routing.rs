@@ -5,7 +5,9 @@ use std::error::Error;
 use std::ffi::c_void;
 
 use minhook::MinHook;
-use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+use windows::Win32::System::LibraryLoader::{
+    GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
+};
 use windows::core::{s, w};
 
 use crate::diagnostics::{self, Level};
@@ -37,7 +39,7 @@ pub fn initialize_from_env() -> Result<(), Box<dyn Error>> {
     }
 
     unsafe {
-        let module = LoadLibraryW(w!("win32u.dll"))
+        let module = LoadLibraryExW(w!("win32u.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32)
             .map_err(|error| format!("load native output routing module win32u.dll: {error}"))?;
         let target = GetProcAddress(module, s!("NtGdiDdDDIGetCachedHybridQueryValue"))
             .ok_or("win32u hybrid preference export is unavailable")?
