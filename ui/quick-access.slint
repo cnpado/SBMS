@@ -8,7 +8,6 @@ import { RenderingPage } from "pages/rendering.slint";
 import { RemoveGroupDialog } from "remove-group-dialog.slint";
 import { LaunchIntro } from "launch-intro.slint";
 export { RefreshNoticeWindow } from "refresh-notice.slint";
-import { UpdateNotice } from "update-notice.slint";
 import { MdTokens } from "theme.slint";
 
 export enum QuickAccessPage {
@@ -31,12 +30,6 @@ export component QuickAccess inherits Window {
     in-out property <QuickAccessPage> page: QuickAccessPage.main;
     in-out property <bool> intro-active: false;
     in-out property <int> intro-stage: 0;
-    in property <bool> update-ready: false;
-    in-out property <bool> update-visible: false;
-    in property <string> update-version;
-    in property <string> update-download-size;
-    in property <bool> update-installing: false;
-    in property <string> update-action-error;
     in-out property <[string]> display-names;
     in-out property <[string]> display-labels;
     in-out property <[string]> display-ids;
@@ -154,7 +147,6 @@ export component QuickAccess inherits Window {
     callback open-sunshine-panel();
     callback open-display-settings();
     callback disable-launch-intro();
-    callback open-project-home();
     callback open-profile-directory();
     callback set-auto-map-on-login(bool);
     callback open-screen-size();
@@ -168,8 +160,6 @@ export component QuickAccess inherits Window {
     callback rename-profile(string, string);
     callback delete-profile(string);
     callback activate-profile(string);
-    callback install-update();
-    callback skip-update();
 
     if root.page == QuickAccessPage.main : MainPage {
         visible: !root.intro-active;
@@ -353,20 +343,6 @@ export component QuickAccess inherits Window {
         active: root.intro-active;
         stage: root.intro-stage;
         disable-forever => { root.disable-launch-intro(); }
-        open-project-home => { root.open-project-home(); }
     }
 
-    if root.update-visible : UpdateNotice {
-        z: 101;
-        width: parent.width;
-        height: parent.height;
-        version: root.update-version;
-        download-size: root.update-download-size;
-        mapping-active: root.running || root.busy;
-        installing: root.update-installing;
-        action-error: root.update-action-error;
-        install => { root.install-update(); }
-        skip => { if !root.update-installing { root.skip-update(); } }
-        later => { if !root.update-installing { root.update-visible = false; } }
-    }
 }
