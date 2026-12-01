@@ -1,6 +1,9 @@
+# SBMS Local fork
+
+> This personal offline fork removes remote streaming and automatic updates. The upstream description below is historical. Use the [local build and signing instructions](SECURITY-HARDENING.md) instead of upstream releases. Windows verification is pending.
+
 ![SBMS banner](assets/sbms-banner.png?v=75f6b3b)
 
-![README views](https://komarev.com/ghpvc/?username=EvanZhu0721-SBMS&label=Visitors&base=3312&color=007ec6 "README views, starting at 3312")
 [![GitHub stars](https://img.shields.io/github/stars/EvanZhu0721/SBMS?style=social)](https://github.com/EvanZhu0721/SBMS/stargazers)
 [![Project video on Bilibili](https://img.shields.io/badge/Project%20video-Bilibili-00A1D6?logo=bilibili&logoColor=white)](https://www.bilibili.com/video/BV13vsf6DE8W/)
 [![Total commits on main](https://img.shields.io/github/commit-activity/t/EvanZhu0721/SBMS/main?label=Commits)](https://github.com/EvanZhu0721/SBMS/commits/main/)
