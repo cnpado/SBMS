@@ -17,9 +17,9 @@ use windows::Win32::UI::Shell::{
     Shell_NotifyIconGetRect, Shell_NotifyIconW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, ChangeWindowMessageFilterEx, CreateIconIndirect, CreatePopupMenu, CreateWindowExW,
+    AppendMenuW, CreateIconIndirect, CreatePopupMenu, CreateWindowExW,
     DefWindowProcW, DestroyIcon, DestroyMenu, DestroyWindow, FindWindowW, GWLP_USERDATA,
-    GetWindowLongPtrW, HICON, HMENU, ICONINFO, KillTimer, MF_SEPARATOR, MF_STRING, MSGFLT_ALLOW,
+    GetWindowLongPtrW, HICON, HMENU, ICONINFO, KillTimer, MF_SEPARATOR, MF_STRING,
     PostMessageW, RegisterClassW, RegisterWindowMessageW, SPI_SETWORKAREA, SetForegroundWindow,
     SetTimer, SetWindowLongPtrW, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON,
     TrackPopupMenu, WM_APP, WM_CONTEXTMENU, WM_DISPLAYCHANGE, WM_NULL, WM_SETTINGCHANGE, WM_TIMER,
@@ -236,17 +236,6 @@ impl NativeTray {
                 None,
             )
         }?;
-        // The tray runs elevated, while Explorer normally does not. Explicitly allow the
-        // shell callback and recreation messages through UIPI for this process-owned window.
-        for message in [taskbar_created, WM_TRAY_ICON, open_message] {
-            if let Err(error) =
-                unsafe { ChangeWindowMessageFilterEx(hwnd, message, MSGFLT_ALLOW, None) }
-            {
-                let _ = unsafe { DestroyWindow(hwnd) };
-                return Err(error.into());
-            }
-        }
-
         let hicon = match create_hicon() {
             Ok(icon) => icon,
             Err(error) => {
