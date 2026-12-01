@@ -124,8 +124,13 @@ pub(super) fn set_target_options(
         ids.push(id.as_str().into());
     }
     let stream_index = ids.len();
-    names.push("Stream only".into());
-    labels.push("Stream only · Create a virtual display".into());
+    if crate::ENABLE_REMOTE_STREAMING {
+        names.push("Stream only".into());
+        labels.push("Stream only · Create a virtual display".into());
+    } else {
+        names.push("Stream only (disabled)".into());
+        labels.push("Stream only · Disabled in local-only build".into());
+    }
     ids.push(STREAM_ONLY_ID.into());
     ui.set_display_names(ModelRc::new(Rc::new(VecModel::from(names))));
     ui.set_display_labels(ModelRc::new(Rc::new(VecModel::from(labels))));
