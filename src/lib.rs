@@ -23,3 +23,7 @@ pub mod virtual_display;
 mod win32_flyout;
 mod win32_tray;
 mod window_migration;
+
+// The hardened fork is local-only. Do not start updater or remote streaming services.
+pub(crate) const ENABLE_REMOTE_STREAMING: bool = false;
+pub(crate) const ENABLE_AUTO_UPDATE: bool = false;
