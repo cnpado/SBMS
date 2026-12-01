@@ -103,9 +103,6 @@ impl Probe {
                 json!({"ms":ms,"event":"GroupReady","id":group.id})
             }
             ControllerEvent::Fps { id, fps } => json!({"ms":ms,"event":"Fps","id":id,"fps":fps}),
-            ControllerEvent::Sunshine { id, error, .. } => {
-                json!({"ms":ms,"event":"Sunshine","id":id,"error":error})
-            }
         };
         self.records.push(value);
         if let ControllerEvent::State {
