@@ -126,7 +126,7 @@ function Assert-InstallIdentity {
     if ($interactive.Sid -ne $current.User.Value) {
         throw (
             'SBMS must be installed from the intended administrator account. ' +
-            'Over-the-shoulder credentials would register auto-start for the wrong user.'
+            'Over-the-shoulder credentials can use the wrong user profile.'
         )
     }
     $principal = [Security.Principal.WindowsPrincipal]::new($current)
@@ -345,7 +345,8 @@ function Backup-SbmsConfiguration {
 function Prepare-SbmsUpgrade {
     Assert-InstallIdentity | Out-Null
     Stop-Sbms
-    Backup-SbmsConfiguration
+    # The installer does not modify or back up user-controlled profile files.
+    # Back up configuration manually as the ordinary user before an upgrade.
 }
 
 function Get-VerifiedTask {
