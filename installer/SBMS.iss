@@ -83,7 +83,7 @@ Type: filesandordirs; Name: "{app}\driver\IddSampleDriver"
 
 [UninstallDelete]
 ; A deliberate uninstall removes configuration, display overrides, and diagnostics.
-Type: filesandordirs; Name: "{localappdata}\SBMS"
+; Preserve user-controlled configuration and logs; remove manually without elevation.
 Type: files; Name: "{app}\diagnose-sbms.ps1"
 Type: files; Name: "{app}\install-sbms-driver.ps1"
 Type: files; Name: "{app}\install-sbms-program-files.ps1"
@@ -103,7 +103,6 @@ Name: "{group}\Uninstall SBMS"; Filename: "{uninstallexe}"
 [Code]
 var
   MaintenanceLogPath: String;
-  TrustCertificate: Boolean;
   DriverRestartRequired: Boolean;
   MaintenanceFailed: Boolean;
 
@@ -192,8 +191,6 @@ begin
     Parameters := Parameters + ' -DiagnosticLogPath "' + DetailLogPath + '"'
   else
     LogMaintenanceOutput('Could not initialize detailed log: ' + DetailLogPath, True, False);
-  if (Action = 'Install') and TrustCertificate then
-    Parameters := Parameters + ' -TrustCertificate';
   Result := ExecAndLogOutput(
     PowerShellPath(),
     Parameters,
@@ -234,24 +231,10 @@ begin
     RegKeyExists(HKLM64, 'SOFTWARE\Microsoft\SystemCertificates\ROOT\Certificates\{#LocalCertificateThumbprint}') and
     RegKeyExists(HKLM64, 'SOFTWARE\Microsoft\SystemCertificates\TrustedPublisher\Certificates\{#LocalCertificateThumbprint}')) then
   begin
-    if WizardSilent then
-    begin
-      Result := 'This build uses a self-signed driver certificate. Run Setup interactively to review and approve certificate trust.';
-      exit;
-    end;
-    if not TrustCertificate then
-      TrustCertificate := MsgBox(
-        'This build uses a self-signed SBMS driver certificate, not Microsoft certification.' + #13#10#13#10 +
-        'To install the driver, Setup must add its signing certificate to this computer''s Trusted Root and Trusted Publishers stores. Windows will trust other code signed with this certificate too.' + #13#10#13#10 +
-        'Certificate: {#LocalCertificateThumbprint}' + #13#10#13#10 +
-        'No Secure Boot or driver-signature enforcement settings will be changed. The certificate remains trusted after uninstall.' + #13#10#13#10 +
-        'Do you approve trusting this certificate?',
-        mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES;
-    if not TrustCertificate then
-    begin
-      Result := 'Certificate trust was not approved. No installation changes were started.';
-      exit;
-    end;
+    Result := 'The self-signed driver certificate is not already trusted. ' +
+      'Setup does not add root certificates. Use an independently verified signing certificate ' +
+      'and follow your administrator trust policy before installing. Thumbprint: {#LocalCertificateThumbprint}';
+    exit;
   end;
 #endif
   if DirExists(ExpandConstant('{app}')) then
