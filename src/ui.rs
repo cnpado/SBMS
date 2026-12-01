@@ -23,7 +23,6 @@ use crate::limits::{
     MAX_OUTPUTS, MAX_VIRTUAL_DIMENSION, MILLIMETERS_PER_INCH, valid_physical_millimeters,
 };
 use crate::mapping::{MappingPlan, MappingRoute};
-use crate::network::preferred_lan_ipv4;
 use crate::session_gate::VirtualMode;
 use crate::win32_flyout;
 use crate::win32_tray::{NativeTray, TrayAction, TrayHandle};
@@ -44,7 +43,6 @@ mod handlers;
 mod projection;
 mod refresh_notice;
 mod state;
-mod update_notice;
 
 use diagnostic_view::{open_log_folder, populate_diagnostics};
 use geometry_view::*;
@@ -145,7 +143,10 @@ pub fn run_host(_instance: TrayInstance, open_on_start: bool) -> Result<(), Box<
         });
     })?;
     let flyout = QuickAccess::new()?;
-    let auto_map_on_login = false;
+    let auto_map_on_login = ConfigProfileStore::default_store()
+        .and_then(|store| store.list())
+        .map(|profiles| profiles.auto_map_on_login)
+        .unwrap_or(false);
     flyout.set_auto_map_on_login(auto_map_on_login);
     let pending_login_start = Arc::new(AtomicBool::new(login_start && auto_map_on_login));
     // Each tray host may play the intro only on its first panel open.
@@ -398,9 +399,13 @@ pub fn run_host(_instance: TrayInstance, open_on_start: bool) -> Result<(), Box<
     register_lifecycle_handlers(&flyout, &sender, &handler_state, &error_revision);
     {
         let ui = flyout.as_weak();
-        flyout.on_set_auto_map_on_login(move |_| {
-            if let Some(ui) = ui.upgrade() {
-                ui.set_auto_map_on_login(false);
+        flyout.on_set_auto_map_on_login(move |enabled| {
+            let Some(ui) = ui.upgrade() else { return; };
+            match ConfigProfileStore::default_store()
+                .and_then(|store| store.set_auto_map_on_login(enabled))
+            {
+                Ok(()) => ui.set_auto_map_on_login(enabled),
+                Err(error) => ui.set_error_text(format!("Couldn’t save login preference: {error}").into()),
             }
         });
     }
@@ -472,12 +477,6 @@ pub fn run_host(_instance: TrayInstance, open_on_start: bool) -> Result<(), Box<
         });
     }
 
-    // The local-only fork must not contact upstream or download executables.
-    let _updates = crate::ENABLE_AUTO_UPDATE.then(|| {
-        update_notice::start(&flyout, tray_handle).map_err(|error| {
-            diagnostics::log(Level::Warn, "update", "startup", None, error.to_string());
-        })
-    });
     sender.refresh();
     if open_on_start {
         let play_intro = intro_pending.swap(false, Ordering::AcqRel);
@@ -876,13 +875,6 @@ fn apply_event(
     }
 }
 
-fn sunshine_web_url(base_port: u16) -> Result<String, String> {
-    let web_port = base_port
-        .checked_add(1)
-        .ok_or_else(|| "The Sunshine Web port is outside the valid range".to_string())?;
-    Ok(format!("https://localhost:{web_port}/"))
-}
-
 // Do not resolve an executable through PATH or a writable current directory.
 fn explorer_command() -> Result<Command, String> {
     use windows::Win32::System::SystemInformation::GetSystemWindowsDirectoryW;
@@ -898,16 +890,8 @@ fn explorer_command() -> Result<Command, String> {
     Ok(Command::new(directory.join("explorer.exe")))
 }
 
-fn open_sunshine_panel(base_port: u16) -> Result<(), String> {
-    if !crate::ENABLE_REMOTE_STREAMING {
-        return Err("Remote streaming is disabled in this local-only build".into());
-    }
-    let url = sunshine_web_url(base_port)?;
-    explorer_command()?
-        .arg(url)
-        .spawn()
-        .map(|_| ())
-        .map_err(|error| format!("Couldn’t open the Sunshine Web panel: {error}"))
+fn open_sunshine_panel(_base_port: u16) -> Result<(), String> {
+    Err("Remote streaming has been removed from this local-only build".into())
 }
 
 fn open_display_settings() -> Result<(), String> {
@@ -947,18 +931,7 @@ fn open_profile_directory() -> Result<(), String> {
 }
 
 fn refresh_lan_ip(ui: &QuickAccess) {
-    if !crate::ENABLE_REMOTE_STREAMING {
-        ui.set_sunshine_lan_ip("--".into());
-        return;
-    }
-    match preferred_lan_ipv4() {
-        Ok(Some(address)) => ui.set_sunshine_lan_ip(address.to_string().into()),
-        Ok(None) => ui.set_sunshine_lan_ip("--".into()),
-        Err(error) => {
-            diagnostics::log(Level::Warn, "ui", "lan-ip", None, error);
-            ui.set_sunshine_lan_ip("--".into());
-        }
-    }
+    ui.set_sunshine_lan_ip("--".into());
 }
 
 fn surface_transient_error(ui: &QuickAccess, error_revision: &Arc<AtomicU64>, message: &str) {
