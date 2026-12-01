@@ -38,8 +38,10 @@ function Remove-SbmsTask {}
 function Find-SbmsDriverPackages { @() }
 function Find-ObsoleteSbmsDriverPackages { @() }
 function Remove-DriverPackages { param($Packages) }
-function Register-ScheduledTask { throw 'Unexpected task registration' }
-function Start-ScheduledTask { throw 'Unexpected task start' }
+function Install-SbmsTask {
+    param([switch]$DeferStart)
+    Write-Output "DEFERRED=$DeferStart"
+}
 '@
         $probe = Join-Path $probeRoot 'maintenance-probe.ps1'
         [IO.File]::WriteAllText($probe,
@@ -60,11 +62,11 @@ function Start-ScheduledTask { throw 'Unexpected task start' }
             $process.ExitCode | Should Be $ExpectedExit
             if ($NativeExit -eq 5) {
                 $stderr | Should Match 'pnputil add-driver failed with exit code 5'
-                $stdout | Should Not Match 'Unexpected task'
+                $stdout | Should Not Match 'DEFERRED='
             }
             else {
                 $stderr | Should BeNullOrEmpty
-                $stdout | Should Not Match 'Unexpected task'
+                $stdout | Should Match ('DEFERRED=' + ($NativeExit -eq 3010))
             }
         }
         finally {
