@@ -73,6 +73,7 @@ if ($LASTEXITCODE -ne 0) {
 $required = @(
     (Join-Path $release 'sbms.exe'),
     (Join-Path $release 'sbms-tray.exe'),
+    (Join-Path $release 'sbms-device-broker.exe'),
     (Join-Path $driver 'SBMSIndirectDisplay.inf'),
     (Join-Path $driver 'SBMSIndirectDisplay.dll'),
     (Join-Path $driver 'SBMSIndirectDisplay.cat'),
@@ -99,7 +100,8 @@ if ($infText -notmatch (
 if ($signedBuild) {
     foreach ($binary in @(
         (Join-Path $release 'sbms.exe'),
-        (Join-Path $release 'sbms-tray.exe')
+        (Join-Path $release 'sbms-tray.exe'),
+        (Join-Path $release 'sbms-device-broker.exe')
     )) {
         & $signTool sign /sha1 $SigningCertificateThumbprint /fd SHA256 $binary
         if ($LASTEXITCODE -ne 0) {
@@ -151,6 +153,7 @@ if ($signedBuild) {
     foreach ($binary in @(
         (Join-Path $release 'sbms.exe'),
         (Join-Path $release 'sbms-tray.exe'),
+        (Join-Path $release 'sbms-device-broker.exe'),
         $package
     )) {
         & $signTool verify /pa $binary
