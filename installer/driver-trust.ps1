@@ -58,7 +58,8 @@ function Invoke-SbmsDriverInstall {
                 }
             }
         }
-        & pnputil.exe /add-driver $DriverInf /install
+        $pnpUtil = Join-Path ([Environment]::SystemDirectory) 'pnputil.exe'
+        & $pnpUtil /add-driver $DriverInf /install
         $driverExitCode = $LASTEXITCODE
         if ($driverExitCode -ne 0 -and $driverExitCode -ne 3010) {
             throw "pnputil add-driver failed with exit code $driverExitCode. See Windows\INF\setupapi.dev.log."
