@@ -1,6 +1,7 @@
 pub mod capture_routing;
 pub mod config;
 pub mod control;
+pub mod device_broker;
 mod controller;
 pub mod diagnostics;
 pub mod display;
