@@ -46,6 +46,12 @@ impl Display for MapPreflightError {
 impl Error for MapPreflightError {}
 
 fn main() -> Result<(), Box<dyn Error>> {
+    // Installer maintenance may call this command elevated. It only signals
+    // the local tray and must not open ordinary-user diagnostic files.
+    let mut args = std::env::args().skip(1);
+    if args.next().as_deref() == Some("shutdown") {
+        return shutdown(args);
+    }
     if let Err(error) = diagnostics::init() {
         eprintln!("warning: diagnostics initialization failed: {error}");
     }
