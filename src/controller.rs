@@ -306,12 +306,16 @@ impl Controller {
         let worker_tx = sender.tx.clone();
         let worker_shutdown = Arc::clone(&shutdown_requested);
         let worker = thread::spawn(move || {
-            let sunshine_tx = worker_tx.clone();
-            let sunshine = sunshine::Supervisor::spawn(move |event| {
-                let _ = sunshine_tx.send(Message::Sunshine(event));
+            let sunshine = crate::ENABLE_REMOTE_STREAMING.then(|| {
+                let sunshine_tx = worker_tx.clone();
+                sunshine::Supervisor::spawn(move |event| {
+                    let _ = sunshine_tx.send(Message::Sunshine(event));
+                })
             });
-            let sunshine_sender = sunshine.sender();
-            sunshine_sender.stop_all();
+            let sunshine_sender = sunshine.as_ref().map(sunshine::Supervisor::sender);
+            if let Some(sender) = &sunshine_sender {
+                sender.stop_all();
+            }
             let mut active = None;
             let mut restart_plan = None::<MappingPlan>;
             let mut stop_requested = false;
@@ -384,6 +388,18 @@ impl Controller {
                                     false,
                                     false,
                                     error,
+                                ));
+                                continue;
+                            }
+                            if !crate::ENABLE_REMOTE_STREAMING
+                                && plan.groups.iter().any(|group| matches!(group.route, MappingRoute::StreamOnly))
+                            {
+                                emit(state(
+                                    "Stopped",
+                                    "Local-only build: choose a physical monitor".into(),
+                                    false,
+                                    false,
+                                    "Remote streaming is disabled in this build",
                                 ));
                                 continue;
                             }
@@ -779,7 +795,8 @@ impl Controller {
                             match event {
                                 MappingEvent::GroupReady(group) => {
                                     let active = active.as_ref().expect("guard checked active run");
-                                    if matches!(group.route, MappingRoute::StreamOnly)
+                                    if let Some(sunshine_sender) = &sunshine_sender
+                                        && matches!(group.route, MappingRoute::StreamOnly)
                                         && let (Some(display_id), Some(port)) = (
                                             group.sunshine_id.clone(),
                                             active.sunshine_ports.get(&group.id).copied(),
@@ -957,7 +974,9 @@ impl Controller {
                     if let Some(run) = active.take() {
                         stopping = true;
                         stopping_plan = Some(run.session.plan());
-                        sunshine_sender.stop_all();
+                        if let Some(sender) = &sunshine_sender {
+                            sender.stop_all();
+                        }
                         let tx = worker_tx.clone();
                         thread::spawn(move || {
                             let mut run = run;
@@ -974,7 +993,9 @@ impl Controller {
                     break;
                 }
             }
-            sunshine.shutdown();
+            if let Some(sunshine) = sunshine {
+                sunshine.shutdown();
+            }
         });
         Self {
             sender,
