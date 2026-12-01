@@ -96,7 +96,6 @@ export component LaunchIntro inherits Rectangle {
     in property <bool> active: false;
     in property <int> stage: 0;
     callback disable-forever();
-    callback open-project-home();
 
     visible: root.active;
     opacity: root.stage >= 17 ? 0 : 1;
@@ -243,13 +242,4 @@ export component LaunchIntro inherits Rectangle {
         clicked => { root.disable-forever(); }
     }
 
-    IntroAction {
-        x: 16px;
-        y: 420px;
-        width: parent.width - 32px;
-        height: 104px;
-        emphasized: true;
-        label: "What a masterpiece this developer design!!!\nI'm gonna give you a star on github IMMEDIATELY";
-        clicked => { root.open-project-home(); }
-    }
 }
