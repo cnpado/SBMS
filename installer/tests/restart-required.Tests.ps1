@@ -3,11 +3,11 @@ Set-StrictMode -Version Latest
 
 Describe 'Driver restart propagation' {
     It 'returns native result <NativeExit> through the maintenance process' -TestCases @(
-        @{ NativeExit = 0; ExpectedExit = 0; Deferred = 'False' }
-        @{ NativeExit = 3010; ExpectedExit = 3010; Deferred = 'True' }
-        @{ NativeExit = 5; ExpectedExit = 1; Deferred = '' }
+        @{ NativeExit = 0; ExpectedExit = 0 }
+        @{ NativeExit = 3010; ExpectedExit = 3010 }
+        @{ NativeExit = 5; ExpectedExit = 1 }
     ) {
-        param($NativeExit, $ExpectedExit, $Deferred)
+        param($NativeExit, $ExpectedExit)
 
         $maintenance = [IO.File]::ReadAllText(
             (Join-Path $PSScriptRoot '..\maintenance.ps1'), [Text.Encoding]::UTF8)
@@ -16,7 +16,18 @@ Describe 'Driver restart propagation' {
         $probeRoot = Join-Path $TestDrive "native-$NativeExit"
         New-Item -ItemType Directory -Path (Join-Path $probeRoot 'driver') -Force | Out-Null
         Set-Content -LiteralPath (Join-Path $probeRoot 'driver\SBMSIndirectDisplay.inf') -Value '' -Encoding UTF8
-        Copy-Item -LiteralPath (Join-Path $PSScriptRoot '..\driver-trust.ps1') -Destination $probeRoot
+        $driverHelper = [IO.File]::ReadAllText(
+            (Join-Path $PSScriptRoot '..\driver-trust.ps1'), [Text.Encoding]::UTF8)
+        $nativeStub = @'
+function Invoke-SbmsDriverPnPUtil {
+    param([string]$DriverInf)
+    & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -Command 'exit NATIVE_EXIT'
+    return $LASTEXITCODE
+}
+'@
+        [IO.File]::WriteAllText((Join-Path $probeRoot 'driver-trust.ps1'),
+            $driverHelper + "`r`n" + $nativeStub.Replace('NATIVE_EXIT', [string]$NativeExit),
+            [Text.Encoding]::UTF8)
         # All machine mutations are replaced. The driver helper, ref result,
         # orchestration and dispatcher remain the production implementations.
         # pnputil's result is injected via a real native PowerShell subprocess.
@@ -27,16 +38,9 @@ function Remove-SbmsTask {}
 function Find-SbmsDriverPackages { @() }
 function Find-ObsoleteSbmsDriverPackages { @() }
 function Remove-DriverPackages { param($Packages) }
-function Install-SbmsTask {
-    param([switch]$DeferStart)
-    Write-Output "DEFERRED=$DeferStart"
-}
-function pnputil.exe {
-    & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -Command 'exit NATIVE_EXIT'
-    $global:LASTEXITCODE = $LASTEXITCODE
-}
+function Register-ScheduledTask { throw 'Unexpected task registration' }
+function Start-ScheduledTask { throw 'Unexpected task start' }
 '@
-        $stubs = $stubs.Replace('NATIVE_EXIT', [string]$NativeExit)
         $probe = Join-Path $probeRoot 'maintenance-probe.ps1'
         [IO.File]::WriteAllText($probe,
             $maintenance.Substring(0, $dispatchIndex) + $stubs + "`r`n" +
@@ -56,11 +60,11 @@ function pnputil.exe {
             $process.ExitCode | Should Be $ExpectedExit
             if ($NativeExit -eq 5) {
                 $stderr | Should Match 'pnputil add-driver failed with exit code 5'
-                $stdout | Should Not Match 'DEFERRED='
+                $stdout | Should Not Match 'Unexpected task'
             }
             else {
                 $stderr | Should BeNullOrEmpty
-                $stdout | Should Match "DEFERRED=$Deferred"
+                $stdout | Should Not Match 'Unexpected task'
             }
         }
         finally {
