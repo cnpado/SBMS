@@ -5,7 +5,7 @@ use slint::{Model, ModelRc, SharedString, VecModel};
 use crate::controller::DisplayOption;
 use crate::win32_tray::{TrayHandle, TrayMonitor};
 
-use super::state::{GroupDraft, SunshineState, set_shared_reference};
+use super::state::{GroupDraft, set_shared_reference};
 use super::{
     QuickAccess, QuickAccessPage, ReferenceSource, STREAM_ONLY_ID, group_sizing_request,
     populate_reference_fields, rebuild_reference_options, reference_geometry_from_ui,
@@ -48,8 +48,7 @@ pub(super) fn project_group_telemetry(
     };
     let telemetry = &group.telemetry;
     ui.set_actual_gpu(telemetry.gpu_name.as_deref().unwrap_or("").into());
-    let error = telemetry.runtime_error
-        || (group.stream_only && telemetry.sunshine_state == SunshineState::Failed);
+    let error = telemetry.runtime_error;
     let monitor = TrayMonitor {
         fps: telemetry.fps.unwrap_or_default().min(999) as i32,
         valid: telemetry.fps.is_some(),
@@ -62,14 +61,6 @@ pub(super) fn project_group_telemetry(
     ui.set_mapping_fps_error(monitor.error);
     ui.set_mapping_fps_nan(monitor.not_a_number);
     tray.set_monitor(monitor);
-    ui.set_sunshine_state(telemetry.sunshine_state.as_i32());
-    ui.set_sunshine_port(telemetry.sunshine_port.unwrap_or_default().into());
-    ui.set_sunshine_panel_enabled(
-        telemetry.ready
-            && telemetry.sunshine_state == SunshineState::Ready
-            && telemetry.sunshine_port.is_some()
-            && group.stream_only,
-    );
 }
 
 pub(super) fn set_target_options(
@@ -139,6 +130,7 @@ pub(super) fn set_target_options(
                 .row_data(*index)
                 .is_some_and(|id| id.as_str() == desired)
         })
+        .or_else(|| (!group.stream_only && group.target_id.is_none() && !candidates.is_empty()).then_some(0))
         .unwrap_or(missing_index);
     ui.set_selected_display(selected as i32);
     ui.set_stream_only(false);
