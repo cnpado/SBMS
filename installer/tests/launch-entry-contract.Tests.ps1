@@ -7,7 +7,6 @@ $repository = [IO.Path]::GetFullPath(
 $installerScript = Join-Path $repository 'installer\SBMS.iss'
 $maintenanceScript = Join-Path $repository 'installer\maintenance.ps1'
 $launchBroker = Join-Path $repository 'src\launch_broker.rs'
-$deviceBroker = Join-Path $repository 'src\device_broker.rs'
 
 function Get-InnoSection {
     param(
@@ -42,9 +41,6 @@ Describe 'SBMS launch entry contract' {
             $launchBroker,
             [Text.Encoding]::UTF8
         )
-
-        $script:deviceBrokerSource = [IO.File]::ReadAllText(
-            $deviceBroker, [Text.Encoding]::UTF8)
 
         $dispatchMarker = 'switch ($Action) {'
         $dispatchIndex = $script:maintenanceSource.LastIndexOf(
@@ -96,27 +92,106 @@ Describe 'SBMS launch entry contract' {
         )
     }
 
-    It 'does not register or start an elevated task during a successful install' {
-        Mock Assert-InstallIdentity {}
-        Mock Get-OwnedTaskSnapshots { @() }
-        Mock Remove-SbmsTask {}
-        Mock Find-SbmsDriverPackages { @() }
-        Mock Find-ObsoleteSbmsDriverPackages { @() }
-        Mock Remove-DriverPackages {}
-        Mock Install-SbmsDriver {}
-        Mock Register-ScheduledTask { throw 'Unexpected task registration' }
-        Mock Start-ScheduledTask { throw 'Unexpected task start' }
+    It 'registers the tray with deferred startup = <DeferStart>, broken diagnostics = <BrokenDetails>' -TestCases @(
+        @{ DeferStart = $true; BrokenDetails = $false }
+        @{ DeferStart = $false; BrokenDetails = $true }
+    ) {
+        param($DeferStart, $BrokenDetails)
+        if ($BrokenDetails) {
+            Mock ConvertTo-Json { throw 'Task diagnostics unavailable' }
+        }
+        $script:mockTaskAction =
+            [Microsoft.Management.Infrastructure.CimInstance]::new('MSFT_TaskAction')
+        $script:mockTrigger =
+            [Microsoft.Management.Infrastructure.CimInstance]::new('MSFT_TaskTrigger')
+        $script:mockTrigger.CimInstanceProperties.Add(
+            [Microsoft.Management.Infrastructure.CimProperty]::Create(
+                'StartBoundary', '', [Microsoft.Management.Infrastructure.CimType]::String,
+                [Microsoft.Management.Infrastructure.CimFlags]::None))
+        $script:mockPrincipal =
+            [Microsoft.Management.Infrastructure.CimInstance]::new('MSFT_TaskPrincipal')
+        $script:mockSettings =
+            [Microsoft.Management.Infrastructure.CimInstance]::new('MSFT_TaskSettings')
+        $script:startedProcess = [pscustomobject]@{ Id = 4242 }
+        $script:taskRegistered = $false
+        Mock Assert-InstallIdentity {
+            [pscustomobject]@{ Sid = 'S-1-5-21-test'; Name = 'TEST-PC\test-user' }
+        }
+        Mock Get-ScheduledTask { $null }
+        Mock New-ScheduledTaskAction { $script:mockTaskAction }
+        Mock New-ScheduledTaskTrigger { $script:mockTrigger }
+        Mock New-ScheduledTaskPrincipal { $script:mockPrincipal }
+        Mock New-ScheduledTaskSettingsSet { $script:mockSettings }
+        Mock Register-ScheduledTask {
+            $marker = [System.Threading.Mutex]::OpenExisting('Local\SBMS-Manual-Launch-Broker-7EB4D7A8')
+            $marker.Dispose()
+            $script:taskRegistered = $true
+        }
+        Mock Start-ScheduledTask {}
+        $script:readyChecks = 0
+        Mock Test-SbmsTrayReady {
+            $marker = [System.Threading.Mutex]::OpenExisting('Local\SBMS-Manual-Launch-Broker-7EB4D7A8')
+            $marker.Dispose()
+            $script:readyChecks++
+            $script:readyChecks -ge 2
+        }
+        Mock Start-Sleep {}
+        Mock Get-InstalledSbmsProcesses {
+            if ($script:taskRegistered) {
+                $script:startedProcess
+            }
+        }
 
-        Install-Sbms
+        Install-SbmsTask -DeferStart:$DeferStart
 
-        Assert-MockCalled Remove-SbmsTask -Times 1 -Exactly -Scope It
-        Assert-MockCalled Install-SbmsDriver -Times 1 -Exactly -Scope It
-        Assert-MockCalled Register-ScheduledTask -Times 0 -Exactly -Scope It
-        Assert-MockCalled Start-ScheduledTask -Times 0 -Exactly -Scope It
-        $script:launchBrokerSource | Should Not Match 'lpVerb:\s*w!\("runas"\)'
-        $script:deviceBrokerSource | Should Match 'lpVerb:\s*w!\("runas"\)'
-        $script:installerSource | Should Match 'sbms-device-broker\.exe'
-        $script:launchBrokerSource | Should Not Match 'schtasks\.exe'
+        Assert-MockCalled New-ScheduledTaskAction -Times 1 -Exactly -Scope It `
+            -ParameterFilter {
+                $Execute -eq $script:tray -and
+                    $Argument -ceq '--background' -and
+                    $WorkingDirectory -eq $script:loadRoot
+            }
+        Assert-MockCalled New-ScheduledTaskTrigger -Times 1 -Exactly -Scope It `
+            -ParameterFilter {
+                $AtLogOn -and $User -eq 'TEST-PC\test-user'
+            }
+        Assert-MockCalled New-ScheduledTaskPrincipal -Times 1 -Exactly -Scope It `
+            -ParameterFilter {
+                $UserId -eq 'TEST-PC\test-user' -and
+                    $LogonType -eq 'Interactive' -and
+                    $RunLevel -eq 'Highest'
+            }
+        Assert-MockCalled New-ScheduledTaskSettingsSet -Times 1 -Exactly -Scope It `
+            -ParameterFilter {
+                $AllowStartIfOnBatteries -and
+                    $DontStopIfGoingOnBatteries -and
+                    $ExecutionTimeLimit -eq [TimeSpan]::Zero -and
+                    $MultipleInstances.ToString() -eq 'IgnoreNew'
+            }
+        Assert-MockCalled Register-ScheduledTask -Times 1 -Exactly -Scope It `
+            -ParameterFilter {
+                $TaskPath -eq '\SBMS\' -and
+                    $TaskName -eq 'Tray-7EB4D7A8-16A9-4B6F-82E3-31A77BC81B6A' -and
+                    $Action.Count -eq 1 -and
+                    [object]::ReferenceEquals($Action[0], $script:mockTaskAction) -and
+                    $Trigger.Count -eq 1 -and
+                    [object]::ReferenceEquals($Trigger[0], $script:mockTrigger) -and
+                    [object]::ReferenceEquals($Principal, $script:mockPrincipal) -and
+                    [object]::ReferenceEquals($Settings, $script:mockSettings)
+            }
+        $expectedStarts = if ($DeferStart) { 0 } else { 1 }
+        Assert-MockCalled Start-ScheduledTask -Times $expectedStarts -Exactly -Scope It `
+            -ParameterFilter {
+                $TaskPath -eq '\SBMS\' -and
+                    $TaskName -eq 'Tray-7EB4D7A8-16A9-4B6F-82E3-31A77BC81B6A'
+            }
+        if ($DeferStart) {
+            $script:mockTrigger.StartBoundary | Should Not BeNullOrEmpty
+            Assert-MockCalled Test-SbmsTrayReady -Times 0 -Exactly -Scope It
+        }
+        else {
+            $script:readyChecks | Should BeGreaterThan 1
+        }
+        { [System.Threading.Mutex]::OpenExisting('Local\SBMS-Manual-Launch-Broker-7EB4D7A8') } | Should Throw
     }
 
     It 'accepts the legacy empty task arguments during an upgrade' {
