@@ -25,7 +25,9 @@ use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
 use windows::core::{PCWSTR, w};
 
 use crate::limits::MAX_OUTPUTS;
-use crate::session_gate::{SessionGate, VirtualDisplayConfig, VirtualMode, process_user_sid};
+use crate::session_gate::{
+    SecurityDescriptor, SessionGate, VirtualDisplayConfig, VirtualMode, process_user_sid,
+};
 use crate::virtual_display::VirtualDisplay;
 
 const POLL: Duration = Duration::from_millis(50);
@@ -170,7 +172,9 @@ fn nonce() -> Result<String, String> {
 }
 
 fn new_event(name: &[u16]) -> Result<OwnedHandle, String> {
-    let event = unsafe { CreateEventW(None, true, false, PCWSTR(name.as_ptr())) }
+    let descriptor = SecurityDescriptor::for_client_events().map_err(|e| e.to_string())?;
+    let attributes = descriptor.attributes();
+    let event = unsafe { CreateEventW(Some(&attributes), true, false, PCWSTR(name.as_ptr())) }
         .map_err(|e| format!("Create broker event: {e}"))?;
     let collision = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
     let event = owned(event)?;
@@ -228,6 +232,9 @@ impl BrokerLease {
         validate_modes(displays)?;
         if cancel.load(Ordering::Acquire) {
             return Err("Mapping cancelled".into());
+        }
+        if crate::launch_broker::current_process_is_elevated().map_err(|e| e.to_string())? {
+            return Err("Start SBMS as an ordinary user; only the device broker is elevated".into());
         }
         let request = Request {
             pid: std::process::id(),
