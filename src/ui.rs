@@ -480,9 +480,11 @@ pub fn run_host(_instance: TrayInstance, open_on_start: bool) -> Result<(), Box<
         });
     }
 
-    // Keep update failures separate from mapping state and its error indicator.
-    let _updates = update_notice::start(&flyout, tray_handle).map_err(|error| {
-        diagnostics::log(Level::Warn, "update", "startup", None, error.to_string());
+    // The local-only fork must not contact upstream or download executables.
+    let _updates = crate::ENABLE_AUTO_UPDATE.then(|| {
+        update_notice::start(&flyout, tray_handle).map_err(|error| {
+            diagnostics::log(Level::Warn, "update", "startup", None, error.to_string());
+        })
     });
     sender.refresh();
     if open_on_start {
@@ -890,6 +892,9 @@ fn sunshine_web_url(base_port: u16) -> Result<String, String> {
 }
 
 fn open_sunshine_panel(base_port: u16) -> Result<(), String> {
+    if !crate::ENABLE_REMOTE_STREAMING {
+        return Err("Remote streaming is disabled in this local-only build".into());
+    }
     let url = sunshine_web_url(base_port)?;
     Command::new("explorer.exe")
         .arg(url)
@@ -935,6 +940,10 @@ fn open_profile_directory() -> Result<(), String> {
 }
 
 fn refresh_lan_ip(ui: &QuickAccess) {
+    if !crate::ENABLE_REMOTE_STREAMING {
+        ui.set_sunshine_lan_ip("--".into());
+        return;
+    }
     match preferred_lan_ipv4() {
         Ok(Some(address)) => ui.set_sunshine_lan_ip(address.to_string().into()),
         Ok(None) => ui.set_sunshine_lan_ip("--".into()),
