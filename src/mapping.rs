@@ -7,7 +7,6 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
-use windows::core::HRESULT;
 
 use crate::config::RenderingOptions;
 use crate::display::{
@@ -20,14 +19,13 @@ use crate::limits::MAX_OUTPUTS;
 use crate::renderer::{
     Renderer, RendererEvent, RendererReporter, RendererStartError, START_TIMEOUT,
 };
-use crate::session_gate::{SessionGate, VirtualDisplayConfig, VirtualMode};
-use crate::virtual_display::VirtualDisplay;
+use crate::device_broker::BrokerLease;
+use crate::session_gate::{VirtualDisplayConfig, VirtualMode, published_render_adapters};
 use crate::window_migration::{RestoreMode, WindowMigration, WindowRestorePlan};
 
 const BASE_TOPOLOGY_TIMEOUT_SECS: u64 = 15;
 const TOPOLOGY_TIMEOUT_SECS_PER_GROUP_OVER_EIGHT: u64 = 2;
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
-const ERROR_CANCELLED_HRESULT: HRESULT = HRESULT(0x800704C7_u32 as i32);
 static NEXT_RENDERER_ID: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -172,8 +170,7 @@ pub struct MappingSession {
     preferred_gpu: Option<String>,
     reported_gpus: HashMap<u32, (u32, i32)>,
     groups: Vec<ActiveGroup>,
-    display: Option<VirtualDisplay>,
-    session_gate: Option<SessionGate>,
+    device_lease: Option<BrokerLease>,
     connector_indices: Vec<u32>,
     physical_topology: Vec<Display>,
 }
@@ -399,16 +396,12 @@ impl MappingSession {
             })
             .collect();
         check_start_cancelled(cancel)?;
-        let session_gate =
-            SessionGate::create_many_with_adapter(&gate_configs, adapter.map(|(luid, _)| luid))
-                .map_err(|error| stage("session-gate", error))?;
-        check_start_cancelled(cancel)?;
+
         let mut session = Self {
             preferred_gpu: plan.preferred_gpu.clone(),
             reported_gpus: HashMap::new(),
             groups: Vec::with_capacity(plan.groups.len()),
-            display: None,
-            session_gate: Some(session_gate),
+            device_lease: None,
             connector_indices,
             physical_topology,
         };
@@ -452,14 +445,16 @@ impl MappingSession {
             });
         }
 
-        session.display = Some(match VirtualDisplay::create_cancellable(cancel) {
-            Ok(display) => display,
-            Err(error)
-                if cancel.load(Ordering::Acquire) && error.code() == ERROR_CANCELLED_HRESULT =>
-            {
+        session.device_lease = Some(match BrokerLease::start(
+            &gate_configs,
+            adapter.map(|(luid, _)| luid),
+            cancel,
+        ) {
+            Ok(lease) => lease,
+            Err(_) if cancel.load(Ordering::Acquire) => {
                 return Err(rollback_start(session, start_cancelled()));
             }
-            Err(error) => return Err(rollback_start(session, stage("device", error))),
+            Err(error) => return Err(rollback_start(session, stage("device-broker", error))),
         });
         if let Err(error) = check_start_cancelled(cancel) {
             return Err(rollback_start(session, error));
@@ -563,11 +558,10 @@ impl MappingSession {
     /// Report the driver's actual device, including reassignment after a reset.
     /// Reading unchanged receipts does not enumerate adapters or emit logs.
     pub fn gpu_changes(&mut self) -> Result<Vec<(u32, Option<String>)>, MappingError> {
-        let Some(gate) = &self.session_gate else {
+        if self.device_lease.is_none() {
             return Ok(Vec::new());
-        };
-        let current: HashMap<_, _> = gate
-            .published_render_adapters()
+        }
+        let current: HashMap<_, _> = published_render_adapters()
             .map_err(|error| stage("gpu-receipt", error))?
             .into_iter()
             .map(|gpu| (gpu.connector_index, (gpu.adapter_low, gpu.adapter_high)))
@@ -606,8 +600,7 @@ impl MappingSession {
             .groups
             .iter()
             .all(|group| group.renderer.is_none() && group.migration.is_none())
-            && self.display.is_none()
-            && self.session_gate.is_none()
+            && self.device_lease.is_none()
         {
             return Ok(());
         }
@@ -651,7 +644,11 @@ impl MappingSession {
                 windows.transfer(&[]);
             }
         }
-        self.display.take();
+        if let Some(lease) = self.device_lease.take()
+            && let Err(error) = lease.stop()
+        {
+            errors.push(format!("device-broker-stop: {error}"));
+        }
         let removed = wait_for_stable_topology(
             &self.connector_indices,
             None,
@@ -689,7 +686,6 @@ impl MappingSession {
         if let Err(error) = windows.finish(final_displays.as_deref().unwrap_or(&[])) {
             errors.push(error);
         }
-        self.session_gate.take();
 
         if errors.is_empty() {
             Ok(())
@@ -778,8 +774,7 @@ impl MappingSession {
                 renderer_event_gate: RendererEventGate::new(0, reporter),
                 migration: None,
             }],
-            display: None,
-            session_gate: None,
+            device_lease: None,
             connector_indices: vec![],
             physical_topology: vec![],
         }
