@@ -107,10 +107,6 @@ export component QuickAccess inherits Window {
     in property <string> stream-result: "Configure the streaming screen";
     in property <string> stream-result-detail: "Reference geometry determines the virtual mode";
     in property <string> stream-error: "";
-    in property <bool> sunshine-panel-enabled: false;
-    in property <int> sunshine-state: 0;
-    in property <int> sunshine-port: 0;
-    in property <string> sunshine-lan-ip: "--";
     in property <[string]> profile-names;
     in property <string> active-profile-name: "default";
     in property <bool> profile-saving: false;
@@ -144,7 +140,6 @@ export component QuickAccess inherits Window {
     callback close-stream-config();
     callback stream-edited();
     callback save-stream-config();
-    callback open-sunshine-panel();
     callback open-display-settings();
     callback disable-launch-intro();
     callback open-profile-directory();
@@ -198,10 +193,6 @@ export component QuickAccess inherits Window {
         geometry-configured: root.geometry-configured;
         geometry-summary: root.geometry-summary;
         geometry-summary-detail: root.geometry-summary-detail;
-        sunshine-panel-enabled: root.sunshine-panel-enabled;
-        sunshine-state: root.sunshine-state;
-        sunshine-port: root.sunshine-port;
-        sunshine-lan-ip: root.sunshine-lan-ip;
         profile-names: root.profile-names;
         active-profile-name: root.active-profile-name;
         profile-saving: root.profile-saving;
@@ -222,7 +213,6 @@ export component QuickAccess inherits Window {
         tab-wheel(delta) => { root.tab-wheel(delta); }
         add-group => { root.add-group(); }
         open-stream-config => { root.open-stream-config(); }
-        open-sunshine-panel => { root.open-sunshine-panel(); }
         open-display-settings => { root.open-display-settings(); }
         open-profile-directory => { root.open-profile-directory(); }
         open-screen-size => { root.open-screen-size(); }
