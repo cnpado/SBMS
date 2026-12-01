@@ -21,6 +21,7 @@ $legacyTaskPath = '\'
 $legacyTaskName = 'SBMS Tray'
 $tray = Join-Path $InstallRoot 'sbms-tray.exe'
 $cli = Join-Path $InstallRoot 'sbms.exe'
+$broker = Join-Path $InstallRoot 'sbms-device-broker.exe'
 $driverInf = Join-Path $InstallRoot 'driver\SBMSIndirectDisplay.inf'
 $deviceInstance = 'SWD\SBMS\VirtualDisplay-01'
 $configRoot = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'SBMS'
@@ -140,10 +141,11 @@ function Assert-InstallIdentity {
 function Get-InstalledSbmsProcesses {
     $targets = @(
         [IO.Path]::GetFullPath($tray),
-        [IO.Path]::GetFullPath($cli)
+        [IO.Path]::GetFullPath($cli),
+        [IO.Path]::GetFullPath($broker)
     )
     $found = @()
-    foreach ($process in Get-Process -Name 'sbms-tray', 'sbms' `
+    foreach ($process in Get-Process -Name 'sbms-tray', 'sbms', 'sbms-device-broker' `
         -ErrorAction SilentlyContinue) {
         try {
             $path = $process.Path
