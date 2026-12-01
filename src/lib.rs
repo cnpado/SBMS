@@ -1,7 +1,6 @@
 pub mod capture_routing;
 pub mod config;
 pub mod control;
-pub mod device_broker;
 mod controller;
 pub mod diagnostics;
 pub mod display;
@@ -13,13 +12,9 @@ mod input;
 pub mod launch_broker;
 pub mod limits;
 pub mod mapping;
-mod network;
 pub mod renderer;
 pub mod session_gate;
-mod sunshine;
 pub mod ui;
-mod update_trust;
-mod updater;
 pub mod virtual_display;
 mod win32_flyout;
 mod win32_tray;
@@ -27,4 +22,3 @@ mod window_migration;
 
 // The hardened fork is local-only. Do not start updater or remote streaming services.
 pub(crate) const ENABLE_REMOTE_STREAMING: bool = false;
-pub(crate) const ENABLE_AUTO_UPDATE: bool = false;
