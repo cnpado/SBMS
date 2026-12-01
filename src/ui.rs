@@ -32,7 +32,6 @@ slint::include_modules!();
 
 const STREAM_ONLY_ID: &str = "__stream_only__";
 const DISPLAY_SETTINGS_URI: &str = "ms-settings:display";
-const PROJECT_HOME_URL: &str = "https://github.com/cnpado/SBMS";
 static INTRO_GENERATION: AtomicU64 = AtomicU64::new(0);
 static PROFILE_SAVE_GENERATION: AtomicU64 = AtomicU64::new(0);
 
@@ -450,17 +449,6 @@ pub fn run_host(_instance: TrayInstance, open_on_start: bool) -> Result<(), Box<
     }
     {
         let flyout_weak = flyout.as_weak();
-        flyout.on_open_project_home(move || {
-            if let Err(error) = open_project_home() {
-                diagnostics::log(Level::Warn, "ui", "open-project-home", None, error.as_str());
-                if let Some(ui) = flyout_weak.upgrade() {
-                    ui.set_error_text(error.into());
-                }
-            }
-        });
-    }
-    {
-        let flyout_weak = flyout.as_weak();
         flyout.on_open_profile_directory(move || {
             if let Err(error) = open_profile_directory() {
                 diagnostics::log(
@@ -590,7 +578,7 @@ fn new_group_draft(id: u32, groups: &[GroupDraft], displays: &[DisplayOption]) -
                 })
         })
         .map(|display| display.id.clone());
-    group.stream_only = group.target_id.is_none();
+    group.stream_only = false;
     group
 }
 
@@ -650,12 +638,6 @@ fn apply_event(
             );
             let mut groups = group_state.lock().expect("group drafts poisoned");
             let active = *active_group.lock().expect("active group poisoned");
-            if displays.is_empty()
-                && let Some(group) = groups.get_mut(active)
-                && group.target_id.is_none()
-            {
-                group.stream_only = true;
-            }
             refresh_group_sizing(&mut groups, &displays);
             refresh_group_tab_details(&mut groups, &displays);
             hydrate_group(ui, &tray, &displays, &groups, active);
@@ -694,7 +676,7 @@ fn apply_event(
                     ui.set_state("Stopped".into());
                     ui.set_state_detail(
                         if displays.is_empty() {
-                            "Configure a stream-only screen to start"
+                            "Connect a physical monitor to start"
                         } else {
                             "Choose a target screen to start"
                         }
@@ -900,14 +882,6 @@ fn open_display_settings() -> Result<(), String> {
         .spawn()
         .map(|_| ())
         .map_err(|error| format!("Couldn’t open Windows display settings: {error}"))
-}
-
-fn open_project_home() -> Result<(), String> {
-    explorer_command()?
-        .arg(PROJECT_HOME_URL)
-        .spawn()
-        .map(|_| ())
-        .map_err(|error| format!("Couldn’t open the SBMS repository: {error}"))
 }
 
 fn open_profile_directory() -> Result<(), String> {
@@ -1466,6 +1440,7 @@ fn selected_display_id(ui: &QuickAccess, index: i32) -> Option<String> {
         .then(|| ui.get_display_ids().row_data(index as usize))
         .flatten()
         .map(|id| id.to_string())
+        .filter(|id| !id.is_empty())
 }
 
 fn selected_reference_source(ui: &QuickAccess) -> Option<ReferenceSource> {
@@ -1815,14 +1790,8 @@ fn reposition_after_layout(ui: slint::Weak<QuickAccess>) {
 }
 
 fn show_flyout(ui: &QuickAccess, play_intro: bool) {
-    if !ui.window().is_visible() {
-        ui.set_update_visible(ui.get_update_ready());
-    }
-    let intro_generation = (play_intro && !ui.get_update_visible())
+    let intro_generation = play_intro
         .then(|| INTRO_GENERATION.fetch_add(1, Ordering::AcqRel) + 1);
-    if ui.get_update_visible() {
-        ui.set_intro_active(false);
-    }
     if intro_generation.is_some() {
         ui.set_intro_stage(0);
         ui.set_intro_active(true);
