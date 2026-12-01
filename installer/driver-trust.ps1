@@ -3,17 +3,12 @@ function Invoke-SbmsCertificateStore {
     param(
         [Parameter(Mandatory)][ValidateSet('Root', 'TrustedPublisher')][string]$Name,
         [Parameter(Mandatory)][Security.Cryptography.X509Certificates.X509Certificate2]$Certificate,
-        [Parameter(Mandatory)][ValidateSet('Contains', 'Add', 'Remove')][string]$Action
+        [Parameter(Mandatory)][ValidateSet('Contains')][string]$Action
     )
     $store = [Security.Cryptography.X509Certificates.X509Store]::new($Name, 'LocalMachine')
     try {
-        if ($Action -eq 'Contains') { $store.Open('ReadOnly') }
-        else { $store.Open('ReadWrite') }
-        switch ($Action) {
-            'Contains' { return $store.Certificates.Find('FindByThumbprint', $Certificate.Thumbprint, $false).Count -gt 0 }
-            'Add' { $store.Add($Certificate) }
-            'Remove' { $store.Remove($Certificate) }
-        }
+        $store.Open('ReadOnly')
+        return $store.Certificates.Find('FindByThumbprint', $Certificate.Thumbprint, $false).Count -gt 0
     }
     finally { $store.Close() }
 }
