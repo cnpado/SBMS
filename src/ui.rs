@@ -142,10 +142,7 @@ pub fn run_host(_instance: TrayInstance, open_on_start: bool) -> Result<(), Box<
         });
     })?;
     let flyout = QuickAccess::new()?;
-    let auto_map_on_login = ConfigProfileStore::default_store()
-        .and_then(|store| store.list())
-        .map(|profiles| profiles.auto_map_on_login)
-        .unwrap_or(false);
+    let auto_map_on_login = false;
     flyout.set_auto_map_on_login(auto_map_on_login);
     let pending_login_start = Arc::new(AtomicBool::new(login_start && auto_map_on_login));
     // Each tray host may play the intro only on its first panel open.
@@ -398,17 +395,9 @@ pub fn run_host(_instance: TrayInstance, open_on_start: bool) -> Result<(), Box<
     register_lifecycle_handlers(&flyout, &sender, &handler_state, &error_revision);
     {
         let ui = flyout.as_weak();
-        flyout.on_set_auto_map_on_login(move |enabled| {
-            let Some(ui) = ui.upgrade() else {
-                return;
-            };
-            match ConfigProfileStore::default_store()
-                .and_then(|store| store.set_auto_map_on_login(enabled))
-            {
-                Ok(()) => ui.set_auto_map_on_login(enabled),
-                Err(error) => {
-                    ui.set_error_text(format!("Couldn’t save login preference: {error}").into())
-                }
+        flyout.on_set_auto_map_on_login(move |_| {
+            if let Some(ui) = ui.upgrade() {
+                ui.set_auto_map_on_login(false);
             }
         });
     }
