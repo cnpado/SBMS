@@ -12,6 +12,14 @@ function Invoke-SbmsCertificateStore {
     }
     finally { $store.Close() }
 }
+# This boundary is mocked in installer tests; never run a real PnP mutation there.
+function Invoke-SbmsDriverPnPUtil {
+    param([Parameter(Mandatory)][string]$DriverInf)
+    $pnpUtil = Join-Path ([Environment]::SystemDirectory) 'pnputil.exe'
+    & $pnpUtil /add-driver $DriverInf /install | Out-Host
+    return $LASTEXITCODE
+}
+
 function Invoke-SbmsDriverInstall {
     param(
         [Parameter(Mandatory)][string]$DriverInf,
@@ -48,9 +56,7 @@ function Invoke-SbmsDriverInstall {
             }
         }
     }
-    $pnpUtil = Join-Path ([Environment]::SystemDirectory) 'pnputil.exe'
-    & $pnpUtil /add-driver $DriverInf /install
-    $driverExitCode = $LASTEXITCODE
+    $driverExitCode = Invoke-SbmsDriverPnPUtil -DriverInf $DriverInf
     if ($driverExitCode -ne 0 -and $driverExitCode -ne 3010) {
         throw "pnputil add-driver failed with exit code $driverExitCode. See Windows\INF\setupapi.dev.log."
     }
