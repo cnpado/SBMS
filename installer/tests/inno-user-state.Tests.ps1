@@ -32,7 +32,7 @@ Describe 'Inno Setup user-state lifecycle contract' {
         )
     }
 
-    It 'deletes LocalAppData SBMS state only on deliberate uninstall' {
+    It 'preserves LocalAppData SBMS state on upgrade and uninstall' {
         $installDelete = Get-InnoSection `
             -Source $script:source `
             -Name 'InstallDelete'
@@ -48,7 +48,7 @@ Describe 'Inno Setup user-state lifecycle contract' {
             $uninstallDelete,
             '(?im)^\s*Type:\s*filesandordirs;\s*Name:\s*"\{localappdata\}\\SBMS"\s*$'
         ))
-        $stateDeletes.Count | Should Be 1
+        $stateDeletes.Count | Should Be 0
     }
 
     It 'prepares an existing installation before setup overwrites files' {
