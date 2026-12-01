@@ -329,6 +329,11 @@ impl MappingSession {
         cancel: &AtomicBool,
     ) -> Result<Self, MappingError> {
         plan.validate()?;
+        if !crate::ENABLE_REMOTE_STREAMING
+            && let Some(group) = plan.groups.iter().find(|group| matches!(group.route, MappingRoute::StreamOnly))
+        {
+            return Err(group_stage(group.id, "plan", "Remote streaming is disabled in this local-only build"));
+        }
         check_start_cancelled(cancel)?;
         let explicit_adapter = gpu_adapter::resolve(plan.preferred_gpu.as_deref())
             .map_err(|error| stage("gpu", error))?;
