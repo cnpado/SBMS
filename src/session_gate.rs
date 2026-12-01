@@ -529,7 +529,7 @@ impl Drop for SessionGate {
     }
 }
 
-struct SecurityDescriptor(PSECURITY_DESCRIPTOR);
+pub(crate) struct SecurityDescriptor(PSECURITY_DESCRIPTOR);
 
 pub(crate) fn process_user_sid(process: HANDLE) -> Result<String, SessionGateError> {
     let mut token = HANDLE::default();
@@ -560,9 +560,18 @@ impl SecurityDescriptor {
         let sid_text = process_user_sid(unsafe { GetCurrentProcess() })?;
         // Owner Rights suppresses implicit WRITE_DAC for the ordinary user owner.
         // The driver service and elevated administrators retain write access.
-        let sddl = wide(&format!(
+        Self::from_sddl(&format!(
             "D:P(A;;GR;;;{sid_text})(A;;GA;;;SY)(A;;GA;;;LS)(A;;GA;;;BA)(A;;GR;;;OW)"
-        ));
+        ))
+    }
+
+    pub(crate) fn for_client_events() -> Result<Self, SessionGateError> {
+        let sid = process_user_sid(unsafe { GetCurrentProcess() })?;
+        Self::from_sddl(&format!("D:P(A;;GA;;;{sid})(A;;GA;;;SY)(A;;GA;;;BA)"))
+    }
+
+    fn from_sddl(value: &str) -> Result<Self, SessionGateError> {
+        let sddl = wide(value);
         let mut descriptor = PSECURITY_DESCRIPTOR::default();
         unsafe {
             ConvertStringSecurityDescriptorToSecurityDescriptorW(
@@ -576,7 +585,7 @@ impl SecurityDescriptor {
         Ok(Self(descriptor))
     }
 
-    fn attributes(&self) -> SECURITY_ATTRIBUTES {
+    pub(crate) fn attributes(&self) -> SECURITY_ATTRIBUTES {
         SECURITY_ATTRIBUTES {
             nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
             lpSecurityDescriptor: self.0.0,
