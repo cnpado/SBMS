@@ -50,6 +50,7 @@ Source: "assets\intro-*.png"; Flags: dontcopy
 Source: "..\README.md"; DestName: "sbms-readme.txt"; Flags: dontcopy
 Source: "..\target\release\sbms.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\target\release\sbms-tray.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\target\release\sbms-device-broker.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\target\driver\SBMSIndirectDisplay.inf"; DestDir: "{app}\driver"; Flags: ignoreversion
 Source: "..\target\driver\SBMSIndirectDisplay.dll"; DestDir: "{app}\driver"; Flags: ignoreversion
 Source: "..\target\driver\SBMSIndirectDisplay.cat"; DestDir: "{app}\driver"; Flags: ignoreversion
