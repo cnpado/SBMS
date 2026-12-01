@@ -49,6 +49,7 @@ Describe 'PrepareUpgrade maintenance contract' {
 
     It 'stops the tray without creating elevated backups in user state' {
         Mock Assert-InstallIdentity {}
+        Mock Assert-SbmsInstallPath {}
         Mock Stop-Sbms {}
         Mock Backup-SbmsConfiguration { throw 'Unexpected elevated profile backup' }
         $config = Join-Path $script:userStateRoot 'config-v2.json'
