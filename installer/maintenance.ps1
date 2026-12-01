@@ -21,7 +21,6 @@ $legacyTaskPath = '\'
 $legacyTaskName = 'SBMS Tray'
 $tray = Join-Path $InstallRoot 'sbms-tray.exe'
 $cli = Join-Path $InstallRoot 'sbms.exe'
-$broker = Join-Path $InstallRoot 'sbms-device-broker.exe'
 $driverInf = Join-Path $InstallRoot 'driver\SBMSIndirectDisplay.inf'
 $deviceInstance = 'SWD\SBMS\VirtualDisplay-01'
 $configRoot = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'SBMS'
@@ -127,7 +126,7 @@ function Assert-InstallIdentity {
     if ($interactive.Sid -ne $current.User.Value) {
         throw (
             'SBMS must be installed from the intended administrator account. ' +
-            'Over-the-shoulder credentials can use the wrong user profile.'
+            'Over-the-shoulder credentials would register auto-start for the wrong user.'
         )
     }
     $principal = [Security.Principal.WindowsPrincipal]::new($current)
@@ -141,11 +140,10 @@ function Assert-InstallIdentity {
 function Get-InstalledSbmsProcesses {
     $targets = @(
         [IO.Path]::GetFullPath($tray),
-        [IO.Path]::GetFullPath($cli),
-        [IO.Path]::GetFullPath($broker)
+        [IO.Path]::GetFullPath($cli)
     )
     $found = @()
-    foreach ($process in Get-Process -Name 'sbms-tray', 'sbms', 'sbms-device-broker' `
+    foreach ($process in Get-Process -Name 'sbms-tray', 'sbms' `
         -ErrorAction SilentlyContinue) {
         try {
             $path = $process.Path
@@ -199,43 +197,6 @@ function Stop-Sbms {
         Start-Sleep -Milliseconds 200
     }
     throw 'An installed SBMS process did not stop within 30 seconds.'
-}
-
-function Stop-ManagedSunshineInstances {
-    $manager = Join-Path $InstallRoot 'installer\manage-sunshine-instance.ps1'
-    if (-not (Test-Path -LiteralPath $manager -PathType Leaf)) {
-        return
-    }
-
-    $powershell = Join-Path $PSHOME 'powershell.exe'
-    $managerArgs = @(
-        '-NoLogo'
-        '-NoProfile'
-        '-NonInteractive'
-        '-ExecutionPolicy'
-        'Bypass'
-        '-File'
-        $manager
-        '-Action'
-        'StopAll'
-    )
-    $output = @(& $powershell @managerArgs 2>&1)
-    $exitCode = $LASTEXITCODE
-    $jsonLine = $output |
-        Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) } |
-        Select-Object -Last 1
-    if ($exitCode -ne 0 -or $null -eq $jsonLine) {
-        throw "Managed Sunshine cleanup failed with exit code $exitCode."
-    }
-
-    try {
-        $result = [string]$jsonLine | ConvertFrom-Json
-    } catch {
-        throw "Managed Sunshine cleanup returned an invalid result: $jsonLine"
-    }
-    if (-not [bool]$result.ok) {
-        throw "Managed Sunshine cleanup failed: $($result.message)"
-    }
 }
 
 function Test-OwnedUpgradeSnapshot {
@@ -347,8 +308,7 @@ function Backup-SbmsConfiguration {
 function Prepare-SbmsUpgrade {
     Assert-InstallIdentity | Out-Null
     Stop-Sbms
-    # The installer does not modify or back up user-controlled profile files.
-    # Back up configuration manually as the ordinary user before an upgrade.
+    # Do not write backups in ordinary-user directories as administrator.
 }
 
 function Get-VerifiedTask {
@@ -454,6 +414,112 @@ function Restore-SbmsTasks {
     }
 }
 
+function Test-SbmsTrayReady {
+    param([int[]]$ProcessIds)
+    if (-not ('SBMS.TrayStartup' -as [type])) {
+        Add-Type -IgnoreWarnings -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+namespace SBMS {
+    public static class TrayStartup {
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern IntPtr FindWindow(string className, string title);
+        [DllImport("user32.dll")]
+        private static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
+        public static int HostProcessId() {
+            uint processId;
+            GetWindowThreadProcessId(FindWindow("SbmsTrayHostWindow", null), out processId);
+            return (int)processId;
+        }
+    }
+}
+'@
+    }
+    $hostProcessId = [SBMS.TrayStartup]::HostProcessId()
+    $hostProcessId -gt 0 -and $hostProcessId -in $ProcessIds
+}
+
+function Install-SbmsTask {
+    param([switch]$DeferStart)
+
+    $script:maintenanceStage = 'Build startup task'
+    $interactive = Assert-InstallIdentity
+    Write-MaintenanceDiagnostic "Task=$taskPath$taskName; Account=$($interactive.Name); SID=$($interactive.Sid); DeferStart=$DeferStart"
+    if (Get-OwnedTask) {
+        throw "Owned scheduled task already exists at $taskPath$taskName."
+    }
+    $taskAction = New-ScheduledTaskAction -Execute $tray `
+        -Argument '--background' `
+        -WorkingDirectory $InstallRoot
+    $trigger = New-ScheduledTaskTrigger -AtLogOn -User $interactive.Name
+    if ($DeferStart) {
+        # Only future logons may start the new host while its driver awaits reboot.
+        $trigger.StartBoundary = [DateTime]::Now.ToString('yyyy-MM-ddTHH:mm:ss')
+    }
+    $principal = New-ScheduledTaskPrincipal `
+        -UserId $interactive.Name `
+        -LogonType Interactive `
+        -RunLevel Highest
+    $settings = New-ScheduledTaskSettingsSet `
+        -AllowStartIfOnBatteries `
+        -DontStopIfGoingOnBatteries `
+        -ExecutionTimeLimit ([TimeSpan]::Zero) `
+        -MultipleInstances IgnoreNew
+    # A current-session logon trigger may fire as soon as the task is registered.
+    # Snapshot existing processes first so that immediate start counts as the new tray.
+    $existingProcessIds = @(
+        Get-InstalledSbmsProcesses |
+            ForEach-Object { $_.Id }
+    )
+    $brokerMarker = [System.Threading.Mutex]::new($false, 'Local\SBMS-Manual-Launch-Broker-7EB4D7A8')
+    try {
+        try {
+            foreach ($part in @($taskAction, $trigger, $principal, $settings)) {
+                $properties = [ordered]@{ Class = $part.CimSystemProperties.ClassName }
+                foreach ($property in $part.CimInstanceProperties) {
+                    $properties[$property.Name] = $property.Value
+                }
+                Write-MaintenanceDiagnostic ($properties | ConvertTo-Json -Depth 4)
+            }
+        }
+        catch {
+            Write-MaintenanceDiagnostic "Could not format task details: $($_.Exception.Message)"
+        }
+        $script:maintenanceStage = 'Register startup task'
+        Register-ScheduledTask `
+            -TaskPath $taskPath `
+            -TaskName $taskName `
+            -Action $taskAction `
+            -Trigger $trigger `
+            -Principal $principal `
+            -Settings $settings `
+            -Description 'Starts the SBMS tray with the privileges required by its protected session gate.' |
+            Out-Null
+        if ($DeferStart) {
+            return
+        }
+        $script:maintenanceStage = 'Start startup task'
+        Start-ScheduledTask -TaskPath $taskPath -TaskName $taskName
+        $deadline = [DateTime]::UtcNow.AddSeconds(10)
+        while ([DateTime]::UtcNow -lt $deadline) {
+            $started = @(
+                Get-InstalledSbmsProcesses |
+                    Where-Object { $_.Id -notin $existingProcessIds }
+            )
+            # Keep the marker alive until the new tray has read it and published
+            # its host window, not merely until its process exists.
+            if ($started.Count -gt 0 -and (Test-SbmsTrayReady -ProcessIds @($started.Id))) {
+                return
+            }
+            Start-Sleep -Milliseconds 200
+        }
+        throw 'The SBMS tray did not start from its registered logon task.'
+    }
+    finally {
+        $brokerMarker.Dispose()
+    }
+}
+
 function Find-SbmsDriverPackages {
     $infRoot = Join-Path $env:SystemRoot 'INF'
     foreach ($file in Get-ChildItem -LiteralPath $infRoot -Filter 'oem*.inf' -File) {
@@ -546,7 +612,7 @@ function Install-Sbms {
         $script:maintenanceStage = 'Install driver'
         Install-SbmsDriver
         Write-MaintenanceDiagnostic "Driver installation completed; RestartRequired=$script:restartRequired"
-        # No persistent elevated task: users launch the tray explicitly via UAC.
+        Install-SbmsTask -DeferStart:$script:restartRequired
     }
     catch {
         $failure = $_
@@ -578,8 +644,8 @@ function Install-Sbms {
     if ($script:restartRequired) {
         return
     }
-    # The new driver package is installed. Old SBMS packages are no longer
-    # useful for rollback and otherwise accumulate in DriverStore.
+    # The new package and startup task are working. Old SBMS packages are no
+    # longer useful for rollback and otherwise accumulate in DriverStore.
     $script:maintenanceStage = 'Remove obsolete drivers'
     Remove-DriverPackages -Packages @(Find-ObsoleteSbmsDriverPackages)
 }
@@ -587,7 +653,6 @@ function Install-Sbms {
 function Uninstall-Sbms {
     Test-UninstallPreflight
     Stop-Sbms
-    Stop-ManagedSunshineInstances
     $taskSnapshots = @(Get-OwnedTaskSnapshots)
     Remove-SbmsTask
     try {
