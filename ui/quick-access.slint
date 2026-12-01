@@ -253,7 +253,7 @@ export component QuickAccess inherits Window {
         actual-gpu: root.actual-gpu;
         gpu-selected => { root.gpu-selected(); }
         auto-map-on-login: root.auto-map-on-login;
-        login-control-enabled: false;
+        login-control-enabled: !root.profile-saving;
         set-auto-map-on-login(enabled) => { root.set-auto-map-on-login(enabled); }
         high-performance-sampling <=> root.high-performance-sampling;
         full-frame-copy <=> root.full-frame-copy;
