@@ -55,15 +55,6 @@ pub enum ControllerEvent {
         id: u32,
         fps: Option<u32>,
     },
-    // Retained as an inert compatibility event for existing UI tests.
-    #[allow(dead_code)]
-    Sunshine {
-        id: u32,
-        display_id: String,
-        requested_port: u16,
-        port: Option<u16>,
-        error: Option<String>,
-    },
     State {
         state: &'static str,
         detail: String,
