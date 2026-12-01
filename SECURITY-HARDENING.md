@@ -1,38 +1,45 @@
-# Local-only security hardening (phases 1 and 2)
+# Local-only security hardening (phases 1–3)
 
 This fork targets physical monitor scaling and mouse mapping on one Windows PC. It is not a certified security product.
 
-## Implemented
+## Implemented in phases 1 and 2
 
-- Disable background upstream update checks and downloads; retain upstream implementation but do not start it.
-- Disable the Sunshine supervisor, remote panel, LAN address display and stream-only mapping at controller and mapping execution boundaries. Omit the manager script from new installers.
-- Restrict installation to the default Program Files directory. This is not a complete ACL/reparse-point audit.
-- Resolve PnPUtil and Explorer from Windows system directories; restrict the explicit win32u.dll load to System32.
-- Do not register or start an elevated logon task during successful installation. Remove recognized legacy tasks; rollback may restore previous tasks if installation fails. Legacy background launch exits without requesting elevation or starting a tray host.
-- A manual launch uses Windows UAC (runas) with the fixed sibling sbms-tray.exe and fixed --open argument. Cancelled consent exits without opening the tray. The tray still runs elevated for the mapping session; this is not process privilege separation.
-- Disable the login mapping preference in the UI.
-- For self-signed driver packages, require independently established trust before Setup proceeds. Certificate-store access is read-only; Setup does not enroll or revoke certificates. Signature checks remain. Use only a signing certificate whose fingerprint and provenance have been independently verified and whose trust is approved by the administrator. Do not disable driver-signature enforcement or Secure Boot.
-- Preserve ordinary-user settings/logs on uninstall and stop writing upgrade backups as an elevated installer. Back up or remove these files manually as an ordinary user.
-- Update Rust and PowerShell regression tests for the new security contracts. Native PnP installation is behind a mockable boundary so the changed tests do not intentionally operate on real drivers.
+- Disable automatic upstream update checks/downloads and the Sunshine supervisor, remote panel and LAN address display. Reject stream-only execution; omit the manager from new installers.
+- Restrict installation to the default Program Files directory; use trusted system paths for PnPUtil, Explorer and the explicit capture DLL load.
+- Do not register elevated logon tasks; remove recognized legacy tasks on successful install. Rollback may restore previous tasks. Legacy background launches exit and the login mapping preference is disabled.
+- Require independently established trust for self-signed driver packages. Setup certificate-store access is read-only and existing trust is not automatically revoked.
+- Preserve ordinary-user settings and logs on uninstall; avoid elevated profile backups. Back up/remove them manually as the ordinary user.
 
-## Remaining trust boundaries
+## Phase 3: device privilege separation
 
-Microsoft documents that SwDeviceCreate requires administrator access. The protected Global session gate also needs a privileged creator. The existing capture, input, rendering, driver and topology code is still in one elevated host. User-writable profile/log paths, legacy migration and uninstall, DLL loading beyond the specific hardened call, and IPC object permissions require further review. The previous certificate is not automatically removed: deleting a shared or pre-existing certificate could break other software. No binaries are supplied by this PR.
+The ordinary tray no longer elevates itself. MappingSession owns a BrokerLease, not the privileged device or gate handles. The dedicated sbms-device-broker.exe is included in installer packaging and signing inputs.
 
-The upstream remote/update source and dependencies remain in the tree, although normal runtime entry points are disabled. User-initiated browser links can still open. Prefer a clean installation after removing upstream SBMS and stopping old managed Sunshine sessions; legacy cleanup can still execute the old installed manager. This is not a guarantee of zero network traffic or malware absence.
+1. The normal UI/CLI captures topology and builds a bounded request from validated connector IDs, dimensions, rational refresh rates and an optional adapter LUID.
+2. The client creates two randomly named Local events (ready and stop) with an explicit user/SYSTEM/administrators ACL and refuses name collisions.
+3. On mapping start the client uses ShellExecuteExW with runas to request elevation of the fixed sibling broker executable. The protocol is versioned, numeric and bounded; no arbitrary file paths, commands or script content are accepted.
+4. The broker requires elevation, checks the client PID, creation time, account SID and Windows session, and holds an open waitable process handle. It validates all modes and connector uniqueness again.
+5. Only the broker creates the protected Global session gate and fixed SBMS virtual device. The ordinary client reads driver identities and GPU receipts through the read-only mapping access. The same-user gate ACE is read-only; the driver service, SYSTEM and administrators retain write access. An OWNER RIGHTS ACE suppresses implicit owner DACL modification rights.
+6. The client stops renderers and transfers windows before releasing its lease. The broker releases its device then gate on stop or client death. The client waits up to 15 seconds for broker exit; failure is reported during normal stop. No force-kill or persistent elevated service is used.
+7. The ordinary tray no longer needs cross-integrity window-message exceptions. Legacy maintenance recognizes the broker executable and waits for its exit. The maintenance shutdown CLI avoids opening user diagnostic files.
 
-## Next architecture step: least-privilege broker
+The elevated broker has no profile loader, log writer, network listener or generic command execution interface in its entry point. The event names are correlation identifiers, not authentication secrets against other processes running under the same user account. A different-account UAC credential elevation is rejected by the SID check.
 
-Prototype a separate, explicitly authorized privileged process that owns only the software-device handle and protected session gate. The ordinary UI and renderer should own profile files, logs, capture and input wherever Windows permits. Define a small typed local IPC protocol (create fixed SBMS device, release device, query status), authorize the initiating interactive user/session, validate dimensions and refresh limits, reject arbitrary executable paths/commands, and release resources when the client exits. Test input UIPI restrictions, device lifetime, driver shared-memory access, topology changes and crash recovery before replacing the elevated tray. Do not expose a privileged listener to the network or introduce a persistent elevated task as a workaround.
+## Important compatibility and residual risks
 
-## Verification required before merging or installing
+- UAC is requested at mapping start, not tray launch. UAC can block until the user responds; the 20-second broker readiness timeout starts after ShellExecuteExW returns. A fresh mapping lease or full restart may require another consent prompt.
+- Windows UIPI restricts ordinary-process input injection and some window manipulation against elevated apps. No UIPI bypass is attempted. Mapping, capture, window migration, display topology control, shared-memory security and device lifetime at ordinary integrity still require Windows testing.
+- Broker readiness failures currently report a generic startup error. Startup cleanup uses a bounded best-effort lease drop; crash, cancellation and timeout behavior must be exercised before release.
+- The installer directory ACL, reparse points, legacy installed script cleanup, ordinary-user IPC, all dynamic DLL loads, and other explicitly elevated CLI invocation paths still need review. Do not regard this as a complete security audit.
+- Upstream remote/update source and dependencies remain in the tree, although normal runtime entry points are disabled. User-initiated browser links can still open. Prefer a clean install after uninstalling upstream SBMS and stopping its managed Sunshine sessions.
+- No trust-store cleanup of a pre-existing certificate is attempted. Use an independently verified certificate whose trust is approved by the administrator; never disable Secure Boot or signature enforcement.
+- No release binaries have been produced. The broker is intentionally not a long-running elevated service.
 
-- Run the existing Windows CI (rustfmt, clippy, locked Rust tests, Pester and installer packaging); this PR has not run it. Confirm revised tests isolate all live system mutations.
-- Verify manual launch prompts for consent, cancellation creates no host, repeated launch opens the existing tray, legacy background launch exits, and successful install removes old tasks without creating a new one.
-- Verify a clean install rejects untrusted self-signed certificates and never changes certificate stores. Verify expected driver trust and signature provenance independently.
-- Confirm GUI and CLI stream-only mapping rejection and physical monitor mapping, DPI/window alignment, cursor mapping, start/stop, sleep/resume, lock/unlock, logoff and crash recovery.
-- Confirm new installer has no Sunshine manager, rejects custom directories, leaves ordinary-user files untouched, and verify path ACLs/reparse points, installer rollback and legacy cleanup on a disposable VM.
-- Monitor process/network activity through normal local usage and verify any distributed binary corresponds to the reviewed source.
-- Do not deploy to a customer-data workstation before passing these gates.
+## Final verification gate (deferred)
 
-No Windows build, live runtime, Pester execution, packet capture or signature verification has been performed in this review.
+The owner requested that verification take place after implementation. Regression test code is included/updated; no build, CI test run, installer execution, signature verification or packet capture was performed in this phase.
+
+- Run Windows CI: rustfmt, clippy, locked Rust tests, Pester, release build and installer packaging. Check that broker packaging/signing includes the third executable and the test mocks do not mutate live drivers.
+- On a disposable Windows VM, measure UI/CLI and broker integrity levels; verify explicit UAC consent, denial, same-user/session identity checks, rejection of malformed protocol and wrong identities, event ACLs, and denial of ordinary-client gate writes or DACL changes.
+- Test physical display mapping, DPI/window alignment, cursor, elevated-window behavior, GPU performance, reconnect/recovery, cancellation, client/broker crash, stop timeout, lock/unlock, sleep/resume and topology restoration.
+- Check local-only behavior, no automatic upstream network calls, no Sunshine execution, no new logon tasks, and no certificate enrollment. Inspect installation ACLs, reparse points, legacy cleanup and uninstall/rollback.
+- Confirm the signed installer/binaries correspond to the reviewed source. Do not deploy to a customer-data workstation until the gates pass.
