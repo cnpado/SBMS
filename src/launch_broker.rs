@@ -2,13 +2,17 @@ use std::error::Error;
 use std::ffi::OsString;
 use std::fmt::{Display, Formatter};
 use std::mem::size_of;
+use std::os::windows::process::CommandExt;
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND};
+use windows::Win32::Foundation::{CloseHandle, ERROR_FILE_NOT_FOUND, HANDLE, HWND};
 use windows::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
 use windows::Win32::System::Threading::{
-    GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
+    CreateMutexW, GetCurrentProcess, OpenMutexW, OpenProcess, OpenProcessToken,
+    PROCESS_QUERY_LIMITED_INFORMATION, SYNCHRONIZATION_SYNCHRONIZE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowThreadProcessId, MB_ICONERROR, MB_OK, MessageBoxW,
@@ -20,12 +24,48 @@ use crate::diagnostics::{self, Level};
 use crate::win32_tray::{find_host_window, request_open};
 
 pub const REGISTERED_TASK_NAME: &str = r"\SBMS\Tray-7EB4D7A8-16A9-4B6F-82E3-31A77BC81B6A";
+const MANUAL_LAUNCH_BROKER_MUTEX: &str = r"Local\SBMS-Manual-Launch-Broker-7EB4D7A8";
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const START_TIMEOUT: Duration = Duration::from_secs(10);
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
 
-// The local-only build has no logon-triggered mapping.
-pub fn is_logon_startup(_open_requested: bool) -> Result<bool, LaunchError> {
-    Ok(false)
+struct ManualLaunchGuard(HANDLE);
+
+impl Drop for ManualLaunchGuard {
+    fn drop(&mut self) {
+        if !self.0.is_invalid() {
+            unsafe {
+                let _ = CloseHandle(self.0);
+            }
+        }
+    }
+}
+
+fn acquire_manual_launch_guard() -> Result<ManualLaunchGuard, LaunchError> {
+    let name = wide(MANUAL_LAUNCH_BROKER_MUTEX);
+    let handle = unsafe { CreateMutexW(None, false, PCWSTR(name.as_ptr())) }
+        .map_err(|error| LaunchError(format!("Could not acquire launch broker marker: {error}")))?;
+    Ok(ManualLaunchGuard(handle))
+}
+
+fn is_manual_launch_active() -> Result<bool, LaunchError> {
+    let name = wide(MANUAL_LAUNCH_BROKER_MUTEX);
+    match unsafe { OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, PCWSTR(name.as_ptr())) } {
+        Ok(handle) => {
+            unsafe {
+                let _ = CloseHandle(handle);
+            }
+            Ok(true)
+        }
+        Err(error) if error.code() == ERROR_FILE_NOT_FOUND.to_hresult() => Ok(false),
+        Err(error) => Err(LaunchError(format!(
+            "Could not read launch broker marker: {error}"
+        ))),
+    }
+}
+
+pub fn is_logon_startup(open_requested: bool) -> Result<bool, LaunchError> {
+    Ok(!open_requested && !is_manual_launch_active()?)
 }
 
 pub enum LaunchDisposition {
@@ -50,17 +90,38 @@ impl Display for LaunchError {
 impl Error for LaunchError {}
 
 pub fn route_tray(open_requested: bool) -> Result<LaunchDisposition, LaunchError> {
-    // Never prompt for elevation or start a host from a legacy background invocation.
-    if !open_requested {
-        return Ok(LaunchDisposition::Exit);
-    }
-    if current_process_is_elevated()? {
-        return Err(LaunchError("Start SBMS normally, not as administrator. Only the device broker needs elevation.".into()));
-    }
+    let elevated = current_process_is_elevated()?;
     if let Some(hwnd) = find_host_window() {
         return route_to_existing(hwnd, open_requested);
     }
-    claim_or_route_host(open_requested)
+
+    if elevated {
+        return claim_or_route_elevated(open_requested);
+    }
+
+    diagnostics::log(
+        Level::Info,
+        "launch",
+        "task-handoff",
+        None,
+        "starting the registered elevated tray task",
+    );
+    let _guard = acquire_manual_launch_guard()?;
+    start_registered_task()?;
+
+    let deadline = Instant::now() + START_TIMEOUT;
+    loop {
+        if let Some(hwnd) = find_host_window() {
+            return route_to_existing(hwnd, open_requested);
+        }
+        if Instant::now() >= deadline {
+            return Err(LaunchError(
+                "The elevated SBMS tray did not become ready. Repair or reinstall SBMS, then try again."
+                    .into(),
+            ));
+        }
+        thread::sleep(POLL_INTERVAL);
+    }
 }
 
 pub fn tray_open_requested(
@@ -100,9 +161,9 @@ pub fn show_launch_error(error: &dyn Error) {
 }
 
 fn route_to_existing(hwnd: HWND, open_requested: bool) -> Result<LaunchDisposition, LaunchError> {
-    if window_process_is_elevated(hwnd)? {
+    if !window_process_is_elevated(hwnd)? {
         return Err(LaunchError(
-            "An elevated legacy SBMS tray is already running. Exit it before starting this build."
+            "A non-elevated SBMS tray is already running. Exit it from the tray menu, then open SBMS again."
                 .into(),
         ));
     }
@@ -114,7 +175,7 @@ fn route_to_existing(hwnd: HWND, open_requested: bool) -> Result<LaunchDispositi
     Ok(LaunchDisposition::Exit)
 }
 
-fn claim_or_route_host(open_requested: bool) -> Result<LaunchDisposition, LaunchError> {
+fn claim_or_route_elevated(open_requested: bool) -> Result<LaunchDisposition, LaunchError> {
     let deadline = Instant::now() + START_TIMEOUT;
     let claim = poll_host_or_claim(
         find_host_window,
@@ -135,12 +196,12 @@ fn claim_or_route_host(open_requested: bool) -> Result<LaunchDisposition, Launch
                 "launch",
                 "route",
                 None,
-                "ordinary tray process claimed the UI host",
+                "elevated tray process claimed the UI host",
             );
             Ok(LaunchDisposition::RunHere(instance))
         }
         None => Err(LaunchError(
-            "Another SBMS tray owns the host lock but did not become ready. Repair or reinstall SBMS, then try again."
+            "Another elevated SBMS tray owns the host lock but did not become ready. Repair or reinstall SBMS, then try again."
                 .into(),
         )),
     }
@@ -164,7 +225,36 @@ fn poll_host_or_claim<H, C, E>(
     }
 }
 
-pub(crate) fn current_process_is_elevated() -> Result<bool, LaunchError> {
+fn start_registered_task() -> Result<(), LaunchError> {
+    let system_root = std::env::var_os("SystemRoot")
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| LaunchError("Windows did not provide the SystemRoot path.".into()))?;
+    let executable = PathBuf::from(system_root)
+        .join("System32")
+        .join("schtasks.exe");
+    let status = Command::new(&executable)
+        .args(["/Run", "/TN", REGISTERED_TASK_NAME])
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map_err(|error| {
+            LaunchError(format!(
+                "Could not start the registered SBMS task at {}: {error}",
+                executable.display()
+            ))
+        })?;
+    if !status.success() {
+        return Err(LaunchError(format!(
+            "The registered SBMS startup task failed with exit code {}. Repair or reinstall SBMS.",
+            status.code().unwrap_or(-1)
+        )));
+    }
+    Ok(())
+}
+
+fn current_process_is_elevated() -> Result<bool, LaunchError> {
     token_is_elevated(unsafe { GetCurrentProcess() })
 }
 
@@ -224,10 +314,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn background_launch_never_starts_or_elevates_the_tray() {
-        assert!(!is_logon_startup(false).unwrap());
+    fn manual_launch_marker_suppresses_background_mapping_until_released() {
+        assert!(is_logon_startup(false).unwrap());
         assert!(!is_logon_startup(true).unwrap());
-        assert!(matches!(route_tray(false).unwrap(), LaunchDisposition::Exit));
+        let guard = acquire_manual_launch_guard().unwrap();
+        assert!(!is_logon_startup(false).unwrap());
+        drop(guard);
+        assert!(is_logon_startup(false).unwrap());
     }
 
     #[test]
