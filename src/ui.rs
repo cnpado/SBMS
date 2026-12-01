@@ -1,4 +1,7 @@
 use std::error::Error;
+use std::ffi::OsString;
+use std::os::windows::ffi::OsStringExt;
+use std::path::PathBuf;
 use std::process::Command;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -30,7 +33,7 @@ slint::include_modules!();
 
 const STREAM_ONLY_ID: &str = "__stream_only__";
 const DISPLAY_SETTINGS_URI: &str = "ms-settings:display";
-const PROJECT_HOME_URL: &str = "https://github.com/EvanZhu0721/SBMS";
+const PROJECT_HOME_URL: &str = "https://github.com/cnpado/SBMS";
 static INTRO_GENERATION: AtomicU64 = AtomicU64::new(0);
 static PROFILE_SAVE_GENERATION: AtomicU64 = AtomicU64::new(0);
 
@@ -880,12 +883,27 @@ fn sunshine_web_url(base_port: u16) -> Result<String, String> {
     Ok(format!("https://localhost:{web_port}/"))
 }
 
+// Do not resolve an executable through PATH or a writable current directory.
+fn explorer_command() -> Result<Command, String> {
+    use windows::Win32::System::SystemInformation::GetSystemWindowsDirectoryW;
+    let mut buffer = vec![0u16; 32_768];
+    let length = unsafe { GetSystemWindowsDirectoryW(Some(&mut buffer)) } as usize;
+    if length == 0 || length >= buffer.len() {
+        return Err("Could not resolve the Windows system directory".into());
+    }
+    let directory = PathBuf::from(OsString::from_wide(&buffer[..length]));
+    if !directory.is_absolute() {
+        return Err("Windows returned a non-absolute system directory".into());
+    }
+    Ok(Command::new(directory.join("explorer.exe")))
+}
+
 fn open_sunshine_panel(base_port: u16) -> Result<(), String> {
     if !crate::ENABLE_REMOTE_STREAMING {
         return Err("Remote streaming is disabled in this local-only build".into());
     }
     let url = sunshine_web_url(base_port)?;
-    Command::new("explorer.exe")
+    explorer_command()?
         .arg(url)
         .spawn()
         .map(|_| ())
@@ -893,7 +911,7 @@ fn open_sunshine_panel(base_port: u16) -> Result<(), String> {
 }
 
 fn open_display_settings() -> Result<(), String> {
-    Command::new("explorer.exe")
+    explorer_command()?
         .arg(DISPLAY_SETTINGS_URI)
         .spawn()
         .map(|_| ())
@@ -901,7 +919,7 @@ fn open_display_settings() -> Result<(), String> {
 }
 
 fn open_project_home() -> Result<(), String> {
-    Command::new("explorer.exe")
+    explorer_command()?
         .arg(PROJECT_HOME_URL)
         .spawn()
         .map(|_| ())
@@ -915,7 +933,7 @@ fn open_profile_directory() -> Result<(), String> {
         .parent()
         .ok_or_else(|| "Couldn’t locate the profile folder".to_string())?;
 
-    let mut explorer = Command::new("explorer.exe");
+    let mut explorer = explorer_command()?;
     if profile_path.is_file() {
         explorer.arg(format!("/select,{}", profile_path.display()));
     } else {
