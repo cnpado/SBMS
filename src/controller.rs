@@ -392,7 +392,10 @@ impl Controller {
                                 continue;
                             }
                             if !crate::ENABLE_REMOTE_STREAMING
-                                && plan.groups.iter().any(|group| matches!(group.route, MappingRoute::StreamOnly))
+                                && plan
+                                    .groups
+                                    .iter()
+                                    .any(|group| matches!(group.route, MappingRoute::StreamOnly))
                             {
                                 emit(state(
                                     "Stopped",
