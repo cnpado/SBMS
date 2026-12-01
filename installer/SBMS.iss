@@ -219,7 +219,7 @@ var
   ScriptPath: String;
 begin
   Result := '';
-  { Do not install a highest-privilege scheduled task into a custom directory. }
+  { Elevated executables must be installed in the default Program Files directory. }
   if CompareText(RemoveBackslashUnlessRoot(ExpandConstant('{app}')),
     RemoveBackslashUnlessRoot(ExpandConstant('{autopf64}\SBMS'))) <> 0 then
   begin
@@ -248,7 +248,7 @@ begin
       ResultCode) then
       Result := MaintenanceFailure('Could not start the SBMS upgrade preparation helper.')
     else if ResultCode <> 0 then
-      Result := MaintenanceFailure('The existing SBMS session or configuration could not be preserved safely. Setup was cancelled.');
+      Result := MaintenanceFailure('The existing SBMS session could not be stopped safely. Setup was cancelled.');
   end;
 end;
 
