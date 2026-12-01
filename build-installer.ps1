@@ -73,7 +73,6 @@ if ($LASTEXITCODE -ne 0) {
 $required = @(
     (Join-Path $release 'sbms.exe'),
     (Join-Path $release 'sbms-tray.exe'),
-    (Join-Path $release 'sbms-device-broker.exe'),
     (Join-Path $driver 'SBMSIndirectDisplay.inf'),
     (Join-Path $driver 'SBMSIndirectDisplay.dll'),
     (Join-Path $driver 'SBMSIndirectDisplay.cat'),
@@ -100,8 +99,7 @@ if ($infText -notmatch (
 if ($signedBuild) {
     foreach ($binary in @(
         (Join-Path $release 'sbms.exe'),
-        (Join-Path $release 'sbms-tray.exe'),
-        (Join-Path $release 'sbms-device-broker.exe')
+        (Join-Path $release 'sbms-tray.exe')
     )) {
         & $signTool sign /sha1 $SigningCertificateThumbprint /fd SHA256 $binary
         if ($LASTEXITCODE -ne 0) {
@@ -153,7 +151,6 @@ if ($signedBuild) {
     foreach ($binary in @(
         (Join-Path $release 'sbms.exe'),
         (Join-Path $release 'sbms-tray.exe'),
-        (Join-Path $release 'sbms-device-broker.exe'),
         $package
     )) {
         & $signTool verify /pa $binary
@@ -164,14 +161,3 @@ if ($signedBuild) {
 }
 Write-Host "installer_package=$package"
 Write-Host "installer_signed=$signedBuild"
-if ($signedBuild -and $OutputSuffix -eq '') {
-    $updateManifest = Join-Path $installer 'update.json'
-    $updateMetadata = [ordered]@{
-        version = $version
-        revision = $updateRevision
-        size = (Get-Item -LiteralPath $package).Length
-    } | ConvertTo-Json
-    [IO.File]::WriteAllText($updateManifest, $updateMetadata, [Text.UTF8Encoding]::new($false))
-    Write-Host "update_package=$package"
-    Write-Host "update_manifest=$updateManifest"
-}
