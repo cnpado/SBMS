@@ -7,6 +7,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
+use windows::core::HRESULT;
 
 use crate::config::RenderingOptions;
 use crate::display::{
@@ -19,13 +20,14 @@ use crate::limits::MAX_OUTPUTS;
 use crate::renderer::{
     Renderer, RendererEvent, RendererReporter, RendererStartError, START_TIMEOUT,
 };
-use crate::device_broker::BrokerLease;
-use crate::session_gate::{VirtualDisplayConfig, VirtualMode, published_render_adapters};
+use crate::session_gate::{SessionGate, VirtualDisplayConfig, VirtualMode};
+use crate::virtual_display::VirtualDisplay;
 use crate::window_migration::{RestoreMode, WindowMigration, WindowRestorePlan};
 
 const BASE_TOPOLOGY_TIMEOUT_SECS: u64 = 15;
 const TOPOLOGY_TIMEOUT_SECS_PER_GROUP_OVER_EIGHT: u64 = 2;
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
+const ERROR_CANCELLED_HRESULT: HRESULT = HRESULT(0x800704C7_u32 as i32);
 static NEXT_RENDERER_ID: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -170,7 +172,8 @@ pub struct MappingSession {
     preferred_gpu: Option<String>,
     reported_gpus: HashMap<u32, (u32, i32)>,
     groups: Vec<ActiveGroup>,
-    device_lease: Option<BrokerLease>,
+    display: Option<VirtualDisplay>,
+    session_gate: Option<SessionGate>,
     connector_indices: Vec<u32>,
     physical_topology: Vec<Display>,
 }
@@ -396,12 +399,16 @@ impl MappingSession {
             })
             .collect();
         check_start_cancelled(cancel)?;
-
+        let session_gate =
+            SessionGate::create_many_with_adapter(&gate_configs, adapter.map(|(luid, _)| luid))
+                .map_err(|error| stage("session-gate", error))?;
+        check_start_cancelled(cancel)?;
         let mut session = Self {
             preferred_gpu: plan.preferred_gpu.clone(),
             reported_gpus: HashMap::new(),
             groups: Vec::with_capacity(plan.groups.len()),
-            device_lease: None,
+            display: None,
+            session_gate: Some(session_gate),
             connector_indices,
             physical_topology,
         };
@@ -445,16 +452,14 @@ impl MappingSession {
             });
         }
 
-        session.device_lease = Some(match BrokerLease::start(
-            &gate_configs,
-            adapter.map(|(luid, _)| luid),
-            cancel,
-        ) {
-            Ok(lease) => lease,
-            Err(_) if cancel.load(Ordering::Acquire) => {
+        session.display = Some(match VirtualDisplay::create_cancellable(cancel) {
+            Ok(display) => display,
+            Err(error)
+                if cancel.load(Ordering::Acquire) && error.code() == ERROR_CANCELLED_HRESULT =>
+            {
                 return Err(rollback_start(session, start_cancelled()));
             }
-            Err(error) => return Err(rollback_start(session, stage("device-broker", error))),
+            Err(error) => return Err(rollback_start(session, stage("device", error))),
         });
         if let Err(error) = check_start_cancelled(cancel) {
             return Err(rollback_start(session, error));
@@ -558,10 +563,11 @@ impl MappingSession {
     /// Report the driver's actual device, including reassignment after a reset.
     /// Reading unchanged receipts does not enumerate adapters or emit logs.
     pub fn gpu_changes(&mut self) -> Result<Vec<(u32, Option<String>)>, MappingError> {
-        if self.device_lease.is_none() {
+        let Some(gate) = &self.session_gate else {
             return Ok(Vec::new());
-        }
-        let current: HashMap<_, _> = published_render_adapters()
+        };
+        let current: HashMap<_, _> = gate
+            .published_render_adapters()
             .map_err(|error| stage("gpu-receipt", error))?
             .into_iter()
             .map(|gpu| (gpu.connector_index, (gpu.adapter_low, gpu.adapter_high)))
@@ -600,7 +606,8 @@ impl MappingSession {
             .groups
             .iter()
             .all(|group| group.renderer.is_none() && group.migration.is_none())
-            && self.device_lease.is_none()
+            && self.display.is_none()
+            && self.session_gate.is_none()
         {
             return Ok(());
         }
@@ -644,11 +651,7 @@ impl MappingSession {
                 windows.transfer(&[]);
             }
         }
-        if let Some(lease) = self.device_lease.take()
-            && let Err(error) = lease.stop()
-        {
-            errors.push(format!("device-broker-stop: {error}"));
-        }
+        self.display.take();
         let removed = wait_for_stable_topology(
             &self.connector_indices,
             None,
@@ -686,6 +689,7 @@ impl MappingSession {
         if let Err(error) = windows.finish(final_displays.as_deref().unwrap_or(&[])) {
             errors.push(error);
         }
+        self.session_gate.take();
 
         if errors.is_empty() {
             Ok(())
@@ -774,7 +778,8 @@ impl MappingSession {
                 renderer_event_gate: RendererEventGate::new(0, reporter),
                 migration: None,
             }],
-            device_lease: None,
+            display: None,
+            session_gate: None,
             connector_indices: vec![],
             physical_topology: vec![],
         }
@@ -811,9 +816,9 @@ impl MappingSession {
     }
 }
 
-// Ownership is transferred, never shared: the broker lease owns process-wide
-// waitable handles. Renderer HWND/D3D resources stay on their own worker;
-// WindowMigration already serializes and validates its HWND access.
+// Ownership is transferred, never shared: SwDeviceClose and CloseHandle accept
+// process-wide handles on any thread. Renderer HWND/D3D resources stay on their
+// own worker; WindowMigration already serializes and validates its HWND access.
 unsafe impl Send for MappingSession {}
 
 impl ActiveGroup {
@@ -2029,6 +2034,7 @@ mod tests {
 
     #[test]
     fn local_only_rejects_streaming_before_hardware() {
+        assert!(!crate::ENABLE_REMOTE_STREAMING);
         let plan = MappingPlan::new(vec![group(0, MappingRoute::StreamOnly)]).unwrap();
         let Err(error) = MappingSession::start_plan(plan) else {
             panic!("stream-only mapping unexpectedly started");
