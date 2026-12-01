@@ -326,10 +326,6 @@ pub(crate) fn published_connector_identities() -> Result<Vec<ConnectorIdentity>,
     read_connector_identities(GATE_MAPPING)
 }
 
-pub(crate) fn published_render_adapters() -> Result<Vec<ConnectorRenderAdapter>, SessionGateError> {
-    read_gate(GATE_MAPPING, GateConfig::published_render_adapters)
-}
-
 fn read_connector_identities(name: PCWSTR) -> Result<Vec<ConnectorIdentity>, SessionGateError> {
     read_gate(name, GateConfig::published_identities)
 }
@@ -529,49 +525,43 @@ impl Drop for SessionGate {
     }
 }
 
-pub(crate) struct SecurityDescriptor(PSECURITY_DESCRIPTOR);
-
-pub(crate) fn process_user_sid(process: HANDLE) -> Result<String, SessionGateError> {
-    let mut token = HANDLE::default();
-    unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) }
-        .map_err(|error| SessionGateError(format!("OpenProcessToken: {error}")))?;
-    let mut length = 0;
-    let _ = unsafe { GetTokenInformation(token, TokenUser, None, 0, &mut length) };
-    // TOKEN_USER contains pointers and requires pointer alignment.
-    let mut token_user = vec![0usize; (length as usize).div_ceil(size_of::<usize>())];
-    let result = unsafe {
-        GetTokenInformation(
-            token, TokenUser, Some(token_user.as_mut_ptr().cast()), length, &mut length,
-        )
-    };
-    unsafe { let _ = CloseHandle(token); }
-    result.map_err(|error| SessionGateError(format!("GetTokenInformation: {error}")))?;
-    let user = unsafe { &*token_user.as_ptr().cast::<TOKEN_USER>() };
-    let mut sid = PWSTR::null();
-    unsafe { ConvertSidToStringSidW(user.User.Sid, &mut sid) }
-        .map_err(|error| SessionGateError(format!("ConvertSidToStringSidW: {error}")))?;
-    let sid_text = unsafe { sid.to_string() };
-    unsafe { LocalFree(Some(HLOCAL(sid.0.cast::<c_void>()))); }
-    sid_text.map_err(|error| SessionGateError(format!("user SID: {error}")))
-}
+struct SecurityDescriptor(PSECURITY_DESCRIPTOR);
 
 impl SecurityDescriptor {
     fn for_current_user() -> Result<Self, SessionGateError> {
-        let sid_text = process_user_sid(unsafe { GetCurrentProcess() })?;
-        // Owner Rights suppresses implicit WRITE_DAC for the ordinary user owner.
-        // The driver service and elevated administrators retain write access.
-        Self::from_sddl(&format!(
-            "D:P(A;;GR;;;{sid_text})(A;;GA;;;SY)(A;;GA;;;LS)(A;;GA;;;BA)(A;;GR;;;OW)"
-        ))
-    }
+        let mut token = HANDLE::default();
+        unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) }
+            .map_err(|error| SessionGateError(format!("OpenProcessToken: {error}")))?;
+        let mut length = 0;
+        let _ = unsafe { GetTokenInformation(token, TokenUser, None, 0, &mut length) };
+        let mut token_user = vec![0u8; length as usize];
+        let result = unsafe {
+            GetTokenInformation(
+                token,
+                TokenUser,
+                Some(token_user.as_mut_ptr().cast()),
+                length,
+                &mut length,
+            )
+        };
+        unsafe {
+            let _ = CloseHandle(token);
+        }
+        result.map_err(|error| SessionGateError(format!("GetTokenInformation: {error}")))?;
 
-    pub(crate) fn for_client_events() -> Result<Self, SessionGateError> {
-        let sid = process_user_sid(unsafe { GetCurrentProcess() })?;
-        Self::from_sddl(&format!("D:P(A;;GA;;;{sid})(A;;GA;;;SY)(A;;GA;;;BA)"))
-    }
+        let user = unsafe { &*token_user.as_ptr().cast::<TOKEN_USER>() };
+        let mut sid = PWSTR::null();
+        unsafe { ConvertSidToStringSidW(user.User.Sid, &mut sid) }
+            .map_err(|error| SessionGateError(format!("ConvertSidToStringSidW: {error}")))?;
+        let sid_text = unsafe { sid.to_string() };
+        unsafe {
+            LocalFree(Some(HLOCAL(sid.0.cast::<c_void>())));
+        }
+        let sid_text = sid_text.map_err(|error| SessionGateError(format!("user SID: {error}")))?;
 
-    fn from_sddl(value: &str) -> Result<Self, SessionGateError> {
-        let sddl = wide(value);
+        let sddl = wide(&format!(
+            "D:P(A;;GA;;;{sid_text})(A;;GA;;;SY)(A;;GA;;;LS)(A;;GA;;;BA)"
+        ));
         let mut descriptor = PSECURITY_DESCRIPTOR::default();
         unsafe {
             ConvertStringSecurityDescriptorToSecurityDescriptorW(
@@ -585,7 +575,7 @@ impl SecurityDescriptor {
         Ok(Self(descriptor))
     }
 
-    pub(crate) fn attributes(&self) -> SECURITY_ATTRIBUTES {
+    fn attributes(&self) -> SECURITY_ATTRIBUTES {
         SECURITY_ATTRIBUTES {
             nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
             lpSecurityDescriptor: self.0.0,
