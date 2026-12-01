@@ -124,14 +124,17 @@ pub(super) fn set_target_options(
     ui.set_display_ids(ModelRc::new(Rc::new(VecModel::from(ids))));
 
     let desired = group.target_id.as_deref().unwrap_or("");
-    let selected = (0..ui.get_display_ids().row_count())
-        .find(|index| {
-            ui.get_display_ids()
-                .row_data(*index)
-                .is_some_and(|id| id.as_str() == desired)
-        })
-        .or_else(|| (!group.stream_only && group.target_id.is_none() && !candidates.is_empty()).then_some(0))
-        .unwrap_or(missing_index);
+    let selected = if !group.stream_only && group.target_id.is_none() && !candidates.is_empty() {
+        0
+    } else {
+        (0..ui.get_display_ids().row_count())
+            .find(|index| {
+                ui.get_display_ids()
+                    .row_data(*index)
+                    .is_some_and(|id| id.as_str() == desired)
+            })
+            .unwrap_or(missing_index)
+    };
     ui.set_selected_display(selected as i32);
     ui.set_stream_only(false);
 }
