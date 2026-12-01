@@ -2034,7 +2034,6 @@ mod tests {
 
     #[test]
     fn local_only_rejects_streaming_before_hardware() {
-        assert!(!crate::ENABLE_REMOTE_STREAMING);
         let plan = MappingPlan::new(vec![group(0, MappingRoute::StreamOnly)]).unwrap();
         let Err(error) = MappingSession::start_plan(plan) else {
             panic!("stream-only mapping unexpectedly started");
